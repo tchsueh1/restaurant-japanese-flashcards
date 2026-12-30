@@ -1,0 +1,16 @@
+{
+  "name": "出國必備餐廳日文｜記憶練習卡",
+  "short_name": "餐廳日文卡",
+  "description": "78 句出國必備餐廳日文記憶卡，含重點單字、文法解析、語音發音與間隔式複習紀錄。",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#faf6f0",
+  "theme_color": "#faf6f0",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
