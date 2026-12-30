@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180">
+  <rect width="180" height="180" rx="38" fill="#c84b31"/>
+  <rect x="10" y="10" width="160" height="160" rx="30" fill="none" stroke="#fffaf5" stroke-opacity="0.28" stroke-width="4"/>
+  <text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#fffaf5" font-size="98" font-family="'Hiragino Mincho ProN', 'Shippori Mincho', serif" font-weight="700">食</text>
+</svg>
