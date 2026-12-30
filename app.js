@@ -264,9 +264,17 @@
     isFlipped: false,
     searchQuery: '',
     gridFlippedIds: new Set(),
+    menuOpen: false,
   };
 
   // DOM references
+  const slimStatusEl = document.getElementById('slim-status');
+  const slimDueDotEl = document.getElementById('slim-due-dot');
+  const btnToggleMenu = document.getElementById('btn-toggle-menu');
+  const menuToggleLabelEl = document.getElementById('menu-toggle-label');
+  const menuDrawerEl = document.getElementById('menu-drawer');
+  const srsFilterBarEl = document.getElementById('srs-filter-bar');
+
   const totalCountEl = document.getElementById('total-count');
   const headerDueSummaryEl = document.getElementById('header-due-summary');
   const navDueDotEl = document.getElementById('nav-due-dot');
@@ -806,8 +814,21 @@
     if (globalCounts.due > 0) {
       navDueDotEl.textContent = String(globalCounts.due);
       navDueDotEl.classList.remove('hidden');
+      slimDueDotEl.textContent = String(globalCounts.due);
+      slimDueDotEl.classList.remove('hidden');
     } else {
       navDueDotEl.classList.add('hidden');
+      slimDueDotEl.classList.add('hidden');
+    }
+
+    const viewNames = { focus: '專注翻卡', grid: '全部卡片', stats: '複習紀錄' };
+    const filterNames = { all: '', due: ' · 到期複習', new: ' · 未學新卡', learning: ' · 學習中', mastered: ' · 已熟記' };
+    if (state.view === 'stats') {
+      slimStatusEl.textContent = '複習紀錄';
+    } else {
+      const catText = state.category === 'ALL' ? '全部情境' : state.category;
+      const filterSuffix = state.view === 'focus' ? (filterNames[state.srsFilter] || '') : '';
+      slimStatusEl.textContent = `${viewNames[state.view]} · ${catText}${filterSuffix}`;
     }
 
     document.getElementById('filter-count-all').textContent = String(catCounts.all);
@@ -1207,6 +1228,13 @@
     logTabHistoryEl.classList.toggle('hidden', state.logTab !== 'history');
   }
 
+  function setMenuOpen(open) {
+    state.menuOpen = Boolean(open);
+    menuDrawerEl.classList.toggle('hidden', !state.menuOpen);
+    btnToggleMenu.setAttribute('aria-expanded', String(state.menuOpen));
+    menuToggleLabelEl.textContent = state.menuOpen ? '收合' : '選單';
+  }
+
   function switchView(view) {
     stopAudio();
     state.view = view;
@@ -1219,6 +1247,7 @@
   function renderAll() {
     const isStats = state.view === 'stats';
     categoryBarEl.classList.toggle('hidden', isStats);
+    srsFilterBarEl.classList.toggle('hidden', state.view !== 'focus');
     focusSectionEl.classList.toggle('hidden', state.view !== 'focus');
     gridSectionEl.classList.toggle('hidden', state.view !== 'grid');
     statsSectionEl.classList.toggle('hidden', !isStats);
@@ -1286,6 +1315,10 @@
   // =========================================================================
   // Event Bindings
   // =========================================================================
+  btnToggleMenu.addEventListener('click', () => {
+    setMenuOpen(!state.menuOpen);
+  });
+
   document.querySelectorAll('[data-direction]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const dir = btn.dataset.direction;
@@ -1378,6 +1411,7 @@
       state.srsFilter = 'all';
       renderCategories();
       rebuildDeck(false);
+      setMenuOpen(false);
       switchView('focus');
       return;
     }
@@ -1394,6 +1428,7 @@
       const idx = state.deck.findIndex((c) => c.id === targetId);
       state.index = idx >= 0 ? idx : 0;
       state.isFlipped = false;
+      setMenuOpen(false);
       switchView('focus');
     }
   });
@@ -1445,6 +1480,7 @@
     state.srsFilter = counts.due > 0 ? 'due' : counts.new > 0 ? 'new' : 'all';
     renderCategories();
     rebuildDeck(false);
+    setMenuOpen(false);
     switchView('focus');
   });
 
