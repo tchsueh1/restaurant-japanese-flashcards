@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#faf6f0" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="餐廳日文卡" />
+  <title>出國必備餐廳日文｜記憶練習卡</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&family=Noto+Sans+TC:wght@400;500;700&family=Shippori+Mincho:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css?v=6" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="hanko" aria-hidden="true">食</div>
+        <div class="brand-text">
+          <h1>出國必備餐廳日文</h1>
+          <p class="subtitle">日中對照記憶練習卡 · 共 <span id="total-count">78</span> 句 · <span id="header-due-summary">今日待複習 0 句</span></p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="segmented" role="group" aria-label="練習方向">
+          <button type="button" class="seg-btn active" data-direction="zh-ja" id="dir-zh-ja">
+            看中文想日文
+          </button>
+          <button type="button" class="seg-btn" data-direction="ja-zh" id="dir-ja-zh">
+            看日文想中文
+          </button>
+        </div>
+
+        <div class="segmented" role="group" aria-label="檢視模式">
+          <button type="button" class="seg-btn active" data-view="focus" id="view-focus">
+            專注翻卡
+          </button>
+          <button type="button" class="seg-btn" data-view="grid" id="view-grid">
+            全部卡片
+          </button>
+          <button type="button" class="seg-btn" data-view="stats" id="view-stats">
+            複習紀錄
+            <span class="nav-due-dot hidden" id="nav-due-dot">0</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Category Filter Bar -->
+    <nav class="category-bar" id="category-bar" aria-label="情境分類篩選">
+      <div class="category-scroll" id="category-chips"></div>
+    </nav>
+
+    <!-- Main Workspace -->
+    <main class="main-content">
+      <!-- Focus Mode -->
+      <section id="focus-section" class="focus-section" aria-label="單張專注翻卡練習">
+        <!-- SRS Queue Filter Bar -->
+        <div class="srs-filter-bar" role="group" aria-label="複習篩選條件">
+          <button type="button" class="srs-filter-btn active" data-srs-filter="all">
+            全部 <span class="srs-filter-count" id="filter-count-all">78</span>
+          </button>
+          <button type="button" class="srs-filter-btn" data-srs-filter="due">
+            到期複習 <span class="srs-filter-count accent" id="filter-count-due">0</span>
+          </button>
+          <button type="button" class="srs-filter-btn" data-srs-filter="new">
+            未學新卡 <span class="srs-filter-count" id="filter-count-new">78</span>
+          </button>
+          <button type="button" class="srs-filter-btn" data-srs-filter="learning">
+            學習中 <span class="srs-filter-count" id="filter-count-learning">0</span>
+          </button>
+          <button type="button" class="srs-filter-btn" data-srs-filter="mastered">
+            已熟記 <span class="srs-filter-count sage" id="filter-count-mastered">0</span>
+          </button>
+        </div>
+
+        <div class="deck-toolbar">
+          <div class="progress-meta">
+            <span class="deck-counter" id="deck-counter">1 / 78</span>
+            <div class="progress-track" aria-hidden="true">
+              <div class="progress-fill" id="progress-fill"></div>
+            </div>
+          </div>
+
+          <div class="deck-actions">
+            <button type="button" class="chip-action" id="btn-shuffle" aria-pressed="false" title="切換隨機排序">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="16 3 21 3 21 8"></polyline>
+                <line x1="4" y1="20" x2="21" y2="3"></line>
+                <polyline points="21 16 21 21 16 21"></polyline>
+                <line x1="15" y1="15" x2="21" y2="21"></line>
+                <line x1="4" y1="4" x2="9" y2="9"></line>
+              </svg>
+              <span>隨機排序</span>
+            </button>
+            <button type="button" class="chip-action" id="btn-reset" title="回到第一張">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="1 4 1 10 7 10"></polyline>
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+              </svg>
+              <span>重頭開始</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Empty Deck Message (e.g. All Due Reviews Done!) -->
+        <div class="empty-deck hidden" id="focus-empty">
+          <div class="empty-deck-icon" aria-hidden="true">✓</div>
+          <h2 id="focus-empty-title">目前的複習清單已全部完成！</h2>
+          <p id="focus-empty-desc">您可以切換至「全部」或「未學新卡」繼續練習，或前往「複習紀錄」檢視排程。</p>
+          <div class="empty-deck-actions">
+            <button type="button" class="nav-btn primary" id="btn-empty-all">瀏覽全部卡片</button>
+            <button type="button" class="nav-btn" id="btn-empty-stats">檢視複習紀錄</button>
+          </div>
+        </div>
+
+        <!-- 3D Flip Card Stage -->
+        <div class="card-stage" id="card-stage">
+          <div class="flashcard" id="focus-card" role="button" tabindex="0" aria-pressed="false" aria-label="記憶卡片，點擊翻面">
+            <!-- Front Face -->
+            <div class="card-face card-front" id="focus-front"></div>
+            <!-- Back Face -->
+            <div class="card-face card-back" id="focus-back"></div>
+          </div>
+        </div>
+
+        <!-- SRS Self-Rating Panel -->
+        <div class="srs-rate-panel" id="srs-rate-panel" aria-label="間隔複習記憶評分">
+          <div class="srs-rate-prompt" id="srs-rate-prompt">
+            翻看答案後，為自己評分記憶程度，系統會自動排定下次複習時間
+          </div>
+          <div class="srs-rate-buttons hidden" id="srs-rate-buttons">
+            <button type="button" class="rate-btn rate-again" data-rating="again">
+              <span class="rate-label">再複習</span>
+              <span class="rate-next" id="next-label-again">10 分鐘後</span>
+              <kbd class="rate-key">1</kbd>
+            </button>
+            <button type="button" class="rate-btn rate-hard" data-rating="hard">
+              <span class="rate-label">有點難</span>
+              <span class="rate-next" id="next-label-hard">1 天後</span>
+              <kbd class="rate-key">2</kbd>
+            </button>
+            <button type="button" class="rate-btn rate-good" data-rating="good">
+              <span class="rate-label">記住了</span>
+              <span class="rate-next" id="next-label-good">1 天後</span>
+              <kbd class="rate-key">3</kbd>
+            </button>
+            <button type="button" class="rate-btn rate-easy" data-rating="easy">
+              <span class="rate-label">很簡單</span>
+              <span class="rate-next" id="next-label-easy">4 天後</span>
+              <kbd class="rate-key">4</kbd>
+            </button>
+          </div>
+        </div>
+
+        <!-- Bottom Navigation -->
+        <div class="nav-bar" id="focus-nav-bar">
+          <button type="button" class="nav-btn" id="btn-prev" aria-label="上一張卡片">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+            <span>上一張</span>
+          </button>
+
+          <button type="button" class="nav-btn primary" id="btn-flip">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M17 1l4 4-4 4"></path>
+              <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+              <path d="M7 23l-4-4 4-4"></path>
+              <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+            </svg>
+            <span>翻轉卡片</span>
+          </button>
+
+          <button type="button" class="nav-btn" id="btn-next" aria-label="下一張卡片">
+            <span>下一張</span>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="9 18 15 12 9 6"></polyline>
+            </svg>
+          </button>
+        </div>
+
+        <p class="shortcuts-hint">
+          快捷鍵：<kbd>Space</kbd> 翻面 · <kbd>1</kbd>-<kbd>4</kbd> 記憶評分 · <kbd>←</kbd> <kbd>→</kbd> 切卡 · <kbd>S</kbd> 播放發音
+        </p>
+      </section>
+
+      <!-- Grid Wall Mode -->
+      <section id="grid-section" class="grid-section hidden" aria-label="全部卡片總覽">
+        <div class="grid-toolbar">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input type="search" id="grid-search" placeholder="搜尋中文、日文、單字、文法或讀音…" aria-label="搜尋卡片" />
+          </div>
+
+          <div class="grid-bulk-actions">
+            <span class="grid-count" id="grid-count">顯示 78 張</span>
+            <button type="button" class="chip-action" id="btn-flip-all">全部翻面</button>
+            <button type="button" class="chip-action" id="btn-unflip-all">全部蓋上</button>
+          </div>
+        </div>
+
+        <div class="cards-grid" id="cards-grid"></div>
+      </section>
+
+      <!-- Spaced Repetition Stats & Review Log -->
+      <section id="stats-section" class="stats-section hidden" aria-label="間隔式複習紀錄儀表板">
+        <!-- KPI Cards -->
+        <div class="kpi-grid">
+          <div class="kpi-card kpi-due">
+            <div class="kpi-label">今日待複習</div>
+            <div class="kpi-value-row">
+              <span class="kpi-value" id="kpi-due-count">0</span>
+              <span class="kpi-unit">張</span>
+            </div>
+            <div class="kpi-sub" id="kpi-due-sub">包含到期與「再複習」卡片</div>
+            <button type="button" class="kpi-cta" id="btn-start-due">開始複習 →</button>
+          </div>
+
+          <div class="kpi-card kpi-mastery">
+            <div class="kpi-label">已熟記進度</div>
+            <div class="kpi-value-row">
+              <span class="kpi-value" id="kpi-mastered-count">0</span>
+              <span class="kpi-unit">/ 78 句</span>
+            </div>
+            <div class="kpi-bar">
+              <div class="kpi-bar-fill" id="kpi-mastered-bar"></div>
+            </div>
+            <div class="kpi-sub" id="kpi-mastered-sub">學習中 0 · 未學 78</div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-label">今日複習次數</div>
+            <div class="kpi-value-row">
+              <span class="kpi-value" id="kpi-today-reviews">0</span>
+              <span class="kpi-unit">次</span>
+            </div>
+            <div class="kpi-sub" id="kpi-total-reviews">累計複習 0 次</div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-label">連續學習天數</div>
+            <div class="kpi-value-row">
+              <span class="kpi-value" id="kpi-streak-days">0</span>
+              <span class="kpi-unit">天</span>
+            </div>
+            <div class="kpi-sub" id="kpi-retention-sub">記住率 —</div>
+          </div>
+        </div>
+
+        <!-- Two-Column Insights: 7-Day Forecast & Past 7-Day Activity -->
+        <div class="stats-two-col">
+          <div class="stats-panel">
+            <div class="panel-header">
+              <h2>未來 7 天複習排程</h2>
+              <span class="panel-sub">依間隔演算法自動預估</span>
+            </div>
+            <div class="forecast-bars" id="forecast-bars"></div>
+          </div>
+
+          <div class="stats-panel">
+            <div class="panel-header">
+              <h2>近 7 天複習紀錄</h2>
+              <span class="panel-sub">每日實際完成次數</span>
+            </div>
+            <div class="forecast-bars" id="activity-bars"></div>
+          </div>
+        </div>
+
+        <!-- 12 Scenarios Progress -->
+        <div class="stats-panel">
+          <div class="panel-header">
+            <h2>12 大用餐情境熟練度</h2>
+            <span class="panel-sub">點擊「練習」直接切至該情境</span>
+          </div>
+          <div class="scenario-progress-list" id="scenario-progress-list"></div>
+        </div>
+
+        <!-- Detailed Card Schedule & Recent Review History -->
+        <div class="stats-panel">
+          <div class="panel-header panel-header-tabs">
+            <div class="segmented" role="group" aria-label="紀錄檢視切換">
+              <button type="button" class="seg-btn active" data-log-tab="schedule">各卡排程清單</button>
+              <button type="button" class="seg-btn" data-log-tab="history">最近複習日誌</button>
+            </div>
+
+            <div class="backup-actions">
+              <button type="button" class="chip-action" id="btn-export-srs">匯出紀錄 (JSON)</button>
+              <button type="button" class="chip-action" id="btn-import-srs">匯入紀錄</button>
+              <input type="file" id="import-srs-input" accept="application/json,.json" class="hidden" />
+              <button type="button" class="chip-action danger" id="btn-clear-srs">清除紀錄</button>
+            </div>
+          </div>
+
+          <div id="log-tab-schedule" class="schedule-table-wrap"></div>
+          <div id="log-tab-history" class="history-list-wrap hidden"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="footer">
+      <div class="footer-inner" id="source-footer">
+        資料來源：出國必備餐廳日文 - 日中對照表
+      </div>
+    </footer>
+  </div>
+
+  <div class="toast" id="audio-toast" role="status" aria-live="polite"></div>
+
+  <script src="data.js?v=6"></script>
+  <script src="app.js?v=6"></script>
+</body>
+</html>
