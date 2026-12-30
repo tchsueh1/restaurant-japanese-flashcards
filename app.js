@@ -5,7 +5,11 @@
     return;
   }
 
+  const VOCAB_DECK = Array.isArray(DATA.vocabDeck) ? DATA.vocabDeck : [];
   const cardById = new Map(DATA.cards.map((c) => [c.id, c]));
+  const vocabById = new Map(VOCAB_DECK.map((v) => [v.id, v]));
+  const vocabByWord = new Map(VOCAB_DECK.map((v) => [v.word, v]));
+
   const SRS_STORAGE_KEY = 'restaurant_jp_srs_v1';
   const SESSION_STORAGE_KEY = 'restaurant_jp_session_v1';
   const DAY_MS = 24 * 60 * 60 * 1000;
@@ -17,10 +21,18 @@
   };
 
   // =========================================================================
-  // Spaced Repetition (SM-2 inspired) Persistence & Scheduling
+  // Dual-Scope Spaced Repetition (Sentence & Vocab independent SRS)
   // =========================================================================
   function createEmptyStore() {
-    return { version: 1, cards: {}, daily: {}, history: [] };
+    return {
+      version: 2,
+      cards: {},
+      daily: {},
+      history: [],
+      vocabCards: {},
+      vocabDaily: {},
+      vocabHistory: [],
+    };
   }
 
   function loadSrsStore() {
@@ -30,10 +42,13 @@
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object') return createEmptyStore();
       return {
-        version: 1,
+        version: 2,
         cards: parsed.cards && typeof parsed.cards === 'object' ? parsed.cards : {},
         daily: parsed.daily && typeof parsed.daily === 'object' ? parsed.daily : {},
         history: Array.isArray(parsed.history) ? parsed.history : [],
+        vocabCards: parsed.vocabCards && typeof parsed.vocabCards === 'object' ? parsed.vocabCards : {},
+        vocabDaily: parsed.vocabDaily && typeof parsed.vocabDaily === 'object' ? parsed.vocabDaily : {},
+        vocabHistory: Array.isArray(parsed.vocabHistory) ? parsed.vocabHistory : [],
       };
     } catch {
       return createEmptyStore();
@@ -48,6 +63,25 @@
     } catch (err) {
       console.warn('Unable to save SRS data to localStorage:', err);
     }
+  }
+
+  function getScopeBucket(scope) {
+    if (scope === 'vocab') {
+      return {
+        items: VOCAB_DECK,
+        records: srsStore.vocabCards,
+        daily: srsStore.vocabDaily,
+        history: srsStore.vocabHistory,
+        unit: '個',
+      };
+    }
+    return {
+      items: DATA.cards,
+      records: srsStore.cards,
+      daily: srsStore.daily,
+      history: srsStore.history,
+      unit: '句',
+    };
   }
 
   function toDateKey(dateLike) {
@@ -101,12 +135,12 @@
     return `${m}/${day} ${hh}:${mm}`;
   }
 
-  function getCardRecord(cardId) {
-    return srsStore.cards[String(cardId)] || null;
+  function getItemRecord(scope, id) {
+    return getScopeBucket(scope).records[String(id)] || null;
   }
 
-  function getCardStatus(cardId, now = Date.now()) {
-    const rec = getCardRecord(cardId);
+  function getItemStatus(scope, id, now = Date.now()) {
+    const rec = getItemRecord(scope, id);
     if (!rec || !rec.totalReviews) return 'new';
     if (rec.dueAt && rec.dueAt <= now) return 'due';
     if (rec.intervalDays >= 7 || rec.reps >= 3) return 'mastered';
@@ -181,12 +215,13 @@
     };
   }
 
-  function recordCardReview(cardId, rating) {
+  function recordItemReview(scope, id, rating) {
     const now = Date.now();
-    const prev = getCardRecord(cardId);
+    const bucket = getScopeBucket(scope);
+    const prev = bucket.records[String(id)] || null;
     const next = previewNextSchedule(prev, rating, now);
 
-    srsStore.cards[String(cardId)] = {
+    bucket.records[String(id)] = {
       reps: next.reps,
       intervalDays: next.intervalDays,
       ease: next.ease,
@@ -198,40 +233,41 @@
     };
 
     const todayKey = toDateKey(now);
-    if (!srsStore.daily[todayKey]) {
-      srsStore.daily[todayKey] = { reviewed: 0, again: 0, hard: 0, good: 0, easy: 0 };
+    if (!bucket.daily[todayKey]) {
+      bucket.daily[todayKey] = { reviewed: 0, again: 0, hard: 0, good: 0, easy: 0 };
     }
-    srsStore.daily[todayKey].reviewed += 1;
-    srsStore.daily[todayKey][rating] = (srsStore.daily[todayKey][rating] || 0) + 1;
+    bucket.daily[todayKey].reviewed += 1;
+    bucket.daily[todayKey][rating] = (bucket.daily[todayKey][rating] || 0) + 1;
 
-    srsStore.history.unshift({
-      cardId,
+    bucket.history.unshift({
+      cardId: id,
       rating,
       timestamp: now,
       nextLabel: next.label,
     });
-    if (srsStore.history.length > 150) {
-      srsStore.history.length = 150;
+    if (bucket.history.length > 150) {
+      bucket.history.length = 150;
     }
 
     saveSrsStore();
     return next;
   }
 
-  function computeStreak(now = Date.now()) {
+  function computeStreak(scope, now = Date.now()) {
+    const daily = getScopeBucket(scope).daily;
     let streak = 0;
     const cursor = new Date(now);
     cursor.setHours(12, 0, 0, 0);
 
     const todayKey = toDateKey(cursor);
-    const todayReviewed = srsStore.daily[todayKey] && srsStore.daily[todayKey].reviewed > 0;
+    const todayReviewed = daily[todayKey] && daily[todayKey].reviewed > 0;
     if (!todayReviewed) {
       cursor.setDate(cursor.getDate() - 1);
     }
 
     while (true) {
       const key = toDateKey(cursor);
-      if (srsStore.daily[key] && srsStore.daily[key].reviewed > 0) {
+      if (daily[key] && daily[key].reviewed > 0) {
         streak += 1;
         cursor.setDate(cursor.getDate() - 1);
       } else {
@@ -241,18 +277,58 @@
     return streak;
   }
 
-  function countStatuses(cardsList, now = Date.now()) {
-    const counts = { all: cardsList.length, due: 0, new: 0, learning: 0, mastered: 0 };
-    for (const c of cardsList) {
-      const st = getCardStatus(c.id, now);
+  function countStatuses(scope, itemsList, now = Date.now()) {
+    const counts = { all: itemsList.length, due: 0, new: 0, learning: 0, mastered: 0 };
+    for (const item of itemsList) {
+      const st = getItemStatus(scope, item.id, now);
       counts[st] += 1;
     }
     return counts;
   }
 
+  function itemMatchesCategory(scope, item, category) {
+    if (category === 'ALL') return true;
+    if (scope === 'vocab') {
+      return Array.isArray(item.categories) && item.categories.includes(category);
+    }
+    return item.category === category;
+  }
+
   // =========================================================================
-  // Last Session Position Persistence (Resume Where You Left Off)
+  // Session Persistence (Separate Last Position for Sentence & Vocab)
   // =========================================================================
+  function createDefaultModeState() {
+    return {
+      category: 'ALL',
+      srsFilter: 'all',
+      shuffled: false,
+      deck: [],
+      index: 0,
+    };
+  }
+
+  const state = {
+    studyMode: 'sentence', // 'sentence' | 'vocab'
+    statsScope: 'sentence', // 'sentence' | 'vocab'
+    direction: 'zh-ja',     // 'zh-ja' | 'ja-zh'
+    view: 'focus',          // 'focus' | 'grid' | 'stats'
+    logTab: 'schedule',     // 'schedule' | 'history'
+    isFlipped: false,
+    searchQuery: '',
+    gridFlippedIds: new Set(),
+    menuOpen: false,
+    vocabMask: false,
+    revealedVocabWords: new Set(),
+    modes: {
+      sentence: createDefaultModeState(),
+      vocab: createDefaultModeState(),
+    },
+  };
+
+  function curMode() {
+    return state.modes[state.studyMode];
+  }
+
   function loadSessionState() {
     try {
       const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
@@ -264,17 +340,27 @@
     }
   }
 
+  function serializeModeState(modeObj) {
+    const cur = modeObj.deck[modeObj.index];
+    return {
+      category: modeObj.category,
+      srsFilter: modeObj.srsFilter,
+      shuffled: modeObj.shuffled,
+      cardId: cur ? cur.id : null,
+      index: modeObj.index,
+      deckOrder: modeObj.shuffled ? modeObj.deck.map((c) => c.id) : null,
+    };
+  }
+
   function saveSessionState() {
     try {
-      const currentCard = state.deck[state.index];
       const payload = {
+        version: 2,
+        studyMode: state.studyMode,
         direction: state.direction,
-        category: state.category,
-        srsFilter: state.srsFilter,
-        shuffled: state.shuffled,
-        cardId: currentCard ? currentCard.id : null,
-        index: state.index,
-        deckOrder: state.shuffled ? state.deck.map((c) => c.id) : null,
+        vocabMask: state.vocabMask,
+        sentence: serializeModeState(state.modes.sentence),
+        vocab: serializeModeState(state.modes.vocab),
         updatedAt: Date.now(),
       };
       window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
@@ -284,24 +370,8 @@
   }
 
   // =========================================================================
-  // App State
+  // DOM References
   // =========================================================================
-  const state = {
-    direction: 'zh-ja', // 'zh-ja' | 'ja-zh'
-    view: 'focus',      // 'focus' | 'grid' | 'stats'
-    category: 'ALL',
-    srsFilter: 'all',   // 'all' | 'due' | 'new' | 'learning' | 'mastered'
-    logTab: 'schedule', // 'schedule' | 'history'
-    shuffled: false,
-    deck: [...DATA.cards],
-    index: 0,
-    isFlipped: false,
-    searchQuery: '',
-    gridFlippedIds: new Set(),
-    menuOpen: false,
-  };
-
-  // DOM references
   const slimStatusEl = document.getElementById('slim-status');
   const slimDueDotEl = document.getElementById('slim-due-dot');
   const btnToggleMenu = document.getElementById('btn-toggle-menu');
@@ -350,9 +420,12 @@
   const btnFlipAll = document.getElementById('btn-flip-all');
   const btnUnflipAll = document.getElementById('btn-unflip-all');
 
+  const statsSentenceTotalEl = document.getElementById('stats-sentence-total');
+  const statsVocabTotalEl = document.getElementById('stats-vocab-total');
   const kpiDueCountEl = document.getElementById('kpi-due-count');
   const kpiDueSubEl = document.getElementById('kpi-due-sub');
   const kpiMasteredCountEl = document.getElementById('kpi-mastered-count');
+  const kpiMasteredTotalEl = document.getElementById('kpi-mastered-total');
   const kpiMasteredBarEl = document.getElementById('kpi-mastered-bar');
   const kpiMasteredSubEl = document.getElementById('kpi-mastered-sub');
   const kpiTodayReviewsEl = document.getElementById('kpi-today-reviews');
@@ -559,9 +632,10 @@
     });
   }
 
-  function speakCard(card, rate = 1.0, triggerBtn = null) {
-    if (!card) return;
-    speakText(card.tts || card.ja, rate, triggerBtn);
+  function speakCurrentItem(item, scope, rate = 1.0, triggerBtn = null) {
+    if (!item) return;
+    const text = scope === 'vocab' ? (item.tts || item.word) : (item.tts || item.ja);
+    speakText(text, rate, triggerBtn);
   }
 
   if ('speechSynthesis' in window) {
@@ -572,7 +646,7 @@
   }
 
   // =========================================================================
-  // Deck & Card Rendering
+  // Deck Management (Supports both 'sentence' & 'vocab')
   // =========================================================================
   function shuffleArray(list) {
     const arr = [...list];
@@ -583,41 +657,49 @@
     return arr;
   }
 
-  function getCategoryBaseCards() {
-    return state.category === 'ALL'
-      ? DATA.cards
-      : DATA.cards.filter((c) => c.category === state.category);
+  function getCategoryBaseItems(scope, category) {
+    const all = getScopeBucket(scope).items;
+    return category === 'ALL'
+      ? all
+      : all.filter((item) => itemMatchesCategory(scope, item, category));
   }
 
-  function rebuildDeck(preserveIndex = false) {
+  function rebuildDeckForMode(scope, preserveIndex = false) {
+    const modeObj = state.modes[scope];
     const now = Date.now();
-    const base = getCategoryBaseCards();
+    const base = getCategoryBaseItems(scope, modeObj.category);
     let filtered = base;
 
-    if (state.srsFilter !== 'all') {
-      filtered = base.filter((c) => getCardStatus(c.id, now) === state.srsFilter);
-      if (state.srsFilter === 'due') {
+    if (modeObj.srsFilter !== 'all') {
+      filtered = base.filter((item) => getItemStatus(scope, item.id, now) === modeObj.srsFilter);
+      if (modeObj.srsFilter === 'due') {
         filtered.sort((a, b) => {
-          const da = (getCardRecord(a.id) || {}).dueAt || 0;
-          const db = (getCardRecord(b.id) || {}).dueAt || 0;
+          const da = (getItemRecord(scope, a.id) || {}).dueAt || 0;
+          const db = (getItemRecord(scope, b.id) || {}).dueAt || 0;
           return da - db;
         });
       }
     }
 
-    state.deck = state.shuffled ? shuffleArray(filtered) : [...filtered];
+    modeObj.deck = modeObj.shuffled ? shuffleArray(filtered) : [...filtered];
     if (preserveIndex) {
-      state.index = state.deck.length === 0 ? 0 : Math.min(state.index, state.deck.length - 1);
+      modeObj.index = modeObj.deck.length === 0 ? 0 : Math.min(modeObj.index, modeObj.deck.length - 1);
     } else {
-      state.index = 0;
+      modeObj.index = 0;
     }
-    state.isFlipped = false;
+    if (scope === state.studyMode) {
+      state.isFlipped = false;
+      state.revealedVocabWords.clear();
+    }
   }
 
-  function statusBadgeHtml(cardId) {
+  // =========================================================================
+  // Card Face Builders (Sentence Cards & Dedicated Vocab Cards)
+  // =========================================================================
+  function statusBadgeHtml(scope, id) {
     const now = Date.now();
-    const status = getCardStatus(cardId, now);
-    const rec = getCardRecord(cardId);
+    const status = getItemStatus(scope, id, now);
+    const rec = getItemRecord(scope, id);
     if (status === 'new') {
       return '<span class="srs-status-pill is-new">未學新卡</span>';
     }
@@ -630,54 +712,81 @@
     return `<span class="srs-status-pill is-learning">學習中 · ${escapeHtml(formatRelativeDue(rec.dueAt, now))}</span>`;
   }
 
-  function audioControlsHtml(card, compact = false) {
+  function audioControlsHtml(scope, item, compact = false) {
+    const label = scope === 'vocab' ? (compact ? '發音' : '播放單字發音') : (compact ? '發音' : '播放日文發音');
     return `
       <div class="audio-controls">
-        <button type="button" class="audio-btn" data-speak-id="${card.id}" data-rate="1.0" title="播放日文發音">
+        <button type="button" class="audio-btn" data-speak-scope="${scope}" data-speak-id="${item.id}" data-rate="1.0" title="播放日文發音">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
             <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
             <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
           </svg>
-          <span>${compact ? '發音' : '播放日文發音'}</span>
+          <span>${label}</span>
         </button>
-        <button type="button" class="audio-btn secondary" data-speak-id="${card.id}" data-rate="0.72" title="慢速播放日文發音">
+        <button type="button" class="audio-btn secondary" data-speak-scope="${scope}" data-speak-id="${item.id}" data-rate="0.72" title="慢速播放日文發音">
           <span>${compact ? '0.7x' : '慢速 0.7x'}</span>
         </button>
       </div>
     `;
   }
 
-  function vocabBoxHtml(card, compact = false) {
+  function sentenceVocabBoxHtml(card, compact = false) {
     if (!Array.isArray(card.vocab) || card.vocab.length === 0) return '';
+    const isMaskOn = !compact && state.vocabMask;
+
     const chipsHtml = card.vocab
       .map((item) => {
         const speakPayload = escapeHtml(item.tts || item.word);
-        const readingHtml = item.reading
-          ? `<span class="vocab-reading">${escapeHtml(item.reading)}</span>`
-          : '';
+        const wordEsc = escapeHtml(item.word);
+        const isRevealed = !isMaskOn || state.revealedVocabWords.has(item.word);
+        const readingHtml =
+          isRevealed && item.reading
+            ? `<span class="vocab-reading">${escapeHtml(item.reading)}</span>`
+            : '';
+        const meaningHtml = isRevealed
+          ? `<span class="vocab-meaning">${escapeHtml(item.meaning)}</span>`
+          : '<span class="vocab-masked-tag">點擊揭曉意思與讀音</span>';
+        const hasVocabCard = vocabByWord.has(item.word);
+        const jumpBtnHtml =
+          !compact && hasVocabCard
+            ? `<button type="button" class="vocab-jump-btn" data-open-vocab-word="${wordEsc}" title="前往「${wordEsc}」單字記憶卡（看聯想與片語）">↗</button>`
+            : '';
+
         return `
-          <button type="button" class="vocab-chip" data-speak-word="${speakPayload}" title="點擊聽「${escapeHtml(item.word)}」發音">
-            <span class="vocab-top">
-              <span class="vocab-word">${escapeHtml(item.word)}</span>
-              ${readingHtml}
-              <svg class="vocab-speaker" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
-                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
-              </svg>
-            </span>
-            <span class="vocab-meaning">${escapeHtml(item.meaning)}</span>
-          </button>
+          <div class="vocab-item-row">
+            <button
+              type="button"
+              class="vocab-chip ${isRevealed ? '' : 'is-masked'}"
+              data-speak-word="${speakPayload}"
+              data-vocab-word="${wordEsc}"
+              title="${isRevealed ? `點擊聽「${wordEsc}」發音` : `點擊揭曉「${wordEsc}」並聽發音`}"
+            >
+              <span class="vocab-top">
+                <span class="vocab-word">${wordEsc}</span>
+                ${readingHtml}
+                <svg class="vocab-speaker" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                </svg>
+              </span>
+              ${meaningHtml}
+            </button>
+            ${jumpBtnHtml}
+          </div>
         `;
       })
       .join('');
 
-    const hintHtml = compact ? '' : '<span class="vocab-hint">點擊單字可聽發音</span>';
+    const rightControl = compact
+      ? ''
+      : `<button type="button" class="vocab-mask-btn" data-toggle-vocab-mask aria-pressed="${state.vocabMask}">${state.vocabMask ? '遮罩自測：開' : '遮罩自測'}</button>`;
+
     return `
       <div class="vocab-box" aria-label="重點單字">
         <div class="vocab-header">
           <div class="vocab-title">重點單字</div>
-          ${hintHtml}
+          ${rightControl}
         </div>
         <div class="vocab-grid">${chipsHtml}</div>
       </div>
@@ -704,16 +813,16 @@
     `;
   }
 
-  function buildCardFaces(card, compact = false) {
+  function buildSentenceFaces(card, compact = false) {
     const numLabel = `#${String(card.id).padStart(2, '0')}`;
     const catLabel = escapeHtml(card.category);
     const jaText = escapeHtml(card.ja);
     const kanaText = escapeHtml(card.kana);
     const romajiText = escapeHtml(card.romaji);
     const zhText = escapeHtml(card.zh);
-    const vocabHtml = vocabBoxHtml(card, compact);
+    const vocabHtml = sentenceVocabBoxHtml(card, compact);
     const grammarHtml = grammarBoxHtml(card);
-    const srsBadge = statusBadgeHtml(card.id);
+    const srsBadge = statusBadgeHtml('sentence', card.id);
 
     if (state.direction === 'zh-ja') {
       const frontHtml = `
@@ -739,7 +848,7 @@
             <div class="answer-ja">${jaText}</div>
             <div class="answer-kana">${kanaText}</div>
             <div class="answer-romaji">${romajiText}</div>
-            ${audioControlsHtml(card, compact)}
+            ${audioControlsHtml('sentence', card, compact)}
             ${vocabHtml}
             ${grammarHtml}
             <div class="answer-divider"></div>
@@ -752,7 +861,7 @@
               <div class="answer-ja">${jaText}</div>
               <div class="answer-kana">${kanaText}</div>
               <div class="answer-romaji">${romajiText}</div>
-              ${audioControlsHtml(card, compact)}
+              ${audioControlsHtml('sentence', card, compact)}
               ${grammarHtml}
               <div class="answer-divider"></div>
               <div class="answer-zh">${zhText}</div>
@@ -774,7 +883,7 @@
         </div>
         ${backBodyHtml}
         <div class="card-footer">
-          <span>點擊翻回正面 · 下方可評分排定下次複習</span>
+          <span>點擊翻回正面 · 右側點 ↗ 可進單字記憶卡</span>
         </div>
       `;
       return { frontHtml, backHtml };
@@ -791,7 +900,7 @@
       </div>
       <div class="card-body">
         <div class="prompt-main is-ja">${jaText}</div>
-        ${audioControlsHtml(card, compact)}
+        ${audioControlsHtml('sentence', card, compact)}
       </div>
       <div class="card-footer">
         <span>點擊卡片翻面看中文、單字與文法解析</span>
@@ -805,7 +914,7 @@
           <div class="answer-divider"></div>
           <div class="answer-kana">${kanaText}</div>
           <div class="answer-romaji">${romajiText}</div>
-          ${audioControlsHtml(card, compact)}
+          ${audioControlsHtml('sentence', card, compact)}
           ${vocabHtml}
           ${grammarHtml}
         </div>
@@ -817,7 +926,7 @@
             <div class="answer-divider"></div>
             <div class="answer-kana">${kanaText}</div>
             <div class="answer-romaji">${romajiText}</div>
-            ${audioControlsHtml(card, compact)}
+            ${audioControlsHtml('sentence', card, compact)}
             ${grammarHtml}
           </div>
           <aside class="back-vocab-col">
@@ -837,37 +946,245 @@
       </div>
       ${backBodyJaZhHtml}
       <div class="card-footer">
-        <span>點擊翻回正面 · 下方可評分排定下次複習</span>
+        <span>點擊翻回正面 · 右側點 ↗ 可進單字記憶卡</span>
       </div>
     `;
     return { frontHtml, backHtml };
   }
 
+  function buildVocabFaces(item, compact = false) {
+    const numLabel = `V${String(item.id).padStart(3, '0')}`;
+    const catLabel = escapeHtml((item.categories && item.categories[0]) || '餐廳日文');
+    const wordText = escapeHtml(item.word);
+    const readingText = escapeHtml(item.reading || item.word);
+    const romajiText = escapeHtml(item.romaji || '');
+    const meaningText = escapeHtml(item.meaning);
+    const srsBadge = statusBadgeHtml('vocab', item.id);
+
+    const mnemonicHtml = item.mnemonic
+      ? `
+        <div class="mnemonic-box" aria-label="聯想記憶法">
+          <div class="mnemonic-title">聯想記憶</div>
+          <div class="mnemonic-text">${escapeHtml(item.mnemonic)}</div>
+        </div>
+      `
+      : '';
+
+    const collocHtml =
+      Array.isArray(item.collocations) && item.collocations.length > 0
+        ? `
+          <div class="colloc-box" aria-label="常用搭配片語">
+            <div class="vocab-header">
+              <div class="vocab-title">常用搭配片語</div>
+              ${compact ? '' : '<span class="vocab-hint">點擊聽發音</span>'}
+            </div>
+            <div class="colloc-list">
+              ${item.collocations
+                .map((col) => {
+                  const payload = escapeHtml(col.tts || col.ja);
+                  return `
+                    <button type="button" class="colloc-chip" data-speak-word="${payload}" title="點擊播放片語發音">
+                      <span class="colloc-top">
+                        <span class="colloc-ja">${escapeHtml(col.ja)}</span>
+                        <svg class="vocab-speaker" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                          <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                        </svg>
+                      </span>
+                      <span class="colloc-kana">${escapeHtml(col.kana)}</span>
+                      <span class="colloc-zh">${escapeHtml(col.zh)}</span>
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
+        `
+        : '';
+
+    const sourceCards = (item.cardIds || []).map((cid) => cardById.get(cid)).filter(Boolean);
+    const sourceCardsHtml =
+      !compact && sourceCards.length > 0
+        ? `
+          <div class="source-cards-box" aria-label="本課例句出處">
+            <div class="grammar-title">本課例句出處（點擊回原句）</div>
+            <div class="source-cards-list">
+              ${sourceCards
+                .slice(0, 3)
+                .map(
+                  (sc) => `
+                    <button type="button" class="source-card-link" data-jump-card="${sc.id}" data-jump-scope="sentence">
+                      <span class="source-card-ja">#${String(sc.id).padStart(2, '0')} ${escapeHtml(sc.ja)}</span>
+                      <span class="source-card-zh">${escapeHtml(sc.zh)}</span>
+                    </button>
+                  `
+                )
+                .join('')}
+            </div>
+          </div>
+        `
+        : '';
+
+    const readingBlock = item.reading ? `<div class="answer-kana">${readingText}</div>` : '';
+
+    if (state.direction === 'zh-ja') {
+      const frontHtml = `
+        <div class="card-header">
+          <div class="card-meta-left">
+            <span class="card-badge">${catLabel}</span>
+            <span class="card-num">${numLabel}</span>
+            ${srsBadge}
+          </div>
+          <span class="side-tag front-tag">單字 · 中文題目</span>
+        </div>
+        <div class="card-body">
+          <div class="prompt-main">${meaningText}</div>
+        </div>
+        <div class="card-footer">
+          <span>點擊卡片翻面看日文單字、聯想記憶與搭配片語</span>
+        </div>
+      `;
+
+      const backBodyHtml = compact
+        ? `
+          <div class="card-body">
+            <div class="answer-ja">${wordText}</div>
+            ${readingBlock}
+            <div class="answer-romaji">${romajiText}</div>
+            ${audioControlsHtml('vocab', item, compact)}
+            ${mnemonicHtml}
+            ${collocHtml}
+            <div class="answer-divider"></div>
+            <div class="answer-zh">${meaningText}</div>
+          </div>
+        `
+        : `
+          <div class="card-body has-side-vocab">
+            <div class="back-main-col">
+              <div class="vocab-word-hero">${wordText}</div>
+              ${readingBlock}
+              <div class="answer-romaji">${romajiText}</div>
+              ${audioControlsHtml('vocab', item, compact)}
+              ${mnemonicHtml}
+              <div class="answer-divider"></div>
+              <div class="answer-zh">${meaningText}</div>
+            </div>
+            <aside class="back-vocab-col">
+              ${collocHtml}
+              ${sourceCardsHtml}
+            </aside>
+          </div>
+        `;
+
+      const backHtml = `
+        <div class="card-header">
+          <div class="card-meta-left">
+            <span class="card-badge">${catLabel}</span>
+            <span class="card-num">${numLabel}</span>
+            ${srsBadge}
+          </div>
+          <span class="side-tag back-tag">單字記憶卡</span>
+        </div>
+        ${backBodyHtml}
+        <div class="card-footer">
+          <span>點擊翻回正面 · 下方可評分排定單字複習時間</span>
+        </div>
+      `;
+      return { frontHtml, backHtml };
+    }
+
+    // ja-zh mode for vocab
+    const frontHtml = `
+      <div class="card-header">
+        <div class="card-meta-left">
+          <span class="card-badge">${catLabel}</span>
+          <span class="card-num">${numLabel}</span>
+          ${srsBadge}
+        </div>
+        <span class="side-tag front-tag">單字 · 日文題目</span>
+      </div>
+      <div class="card-body">
+        <div class="vocab-word-hero">${wordText}</div>
+        ${audioControlsHtml('vocab', item, compact)}
+      </div>
+      <div class="card-footer">
+        <span>點擊卡片翻面看中文意思、聯想記憶與搭配片語</span>
+      </div>
+    `;
+
+    const backBodyJaZh = compact
+      ? `
+        <div class="card-body">
+          <div class="answer-zh is-primary">${meaningText}</div>
+          <div class="answer-divider"></div>
+          ${readingBlock}
+          <div class="answer-romaji">${romajiText}</div>
+          ${audioControlsHtml('vocab', item, compact)}
+          ${mnemonicHtml}
+          ${collocHtml}
+        </div>
+      `
+      : `
+        <div class="card-body has-side-vocab">
+          <div class="back-main-col">
+            <div class="answer-zh is-primary">${meaningText}</div>
+            <div class="answer-divider"></div>
+            ${readingBlock}
+            <div class="answer-romaji">${romajiText}</div>
+            ${audioControlsHtml('vocab', item, compact)}
+            ${mnemonicHtml}
+          </div>
+          <aside class="back-vocab-col">
+            ${collocHtml}
+            ${sourceCardsHtml}
+          </aside>
+        </div>
+      `;
+
+    const backHtml = `
+      <div class="card-header">
+        <div class="card-meta-left">
+          <span class="card-badge">${catLabel}</span>
+          <span class="card-num">${numLabel}</span>
+          ${srsBadge}
+        </div>
+        <span class="side-tag back-tag">中文、聯想與片語</span>
+      </div>
+      ${backBodyJaZh}
+      <div class="card-footer">
+        <span>點擊翻回正面 · 下方可評分排定單字複習時間</span>
+      </div>
+    `;
+    return { frontHtml, backHtml };
+  }
+
+  function buildFacesForScope(scope, item, compact = false) {
+    return scope === 'vocab' ? buildVocabFaces(item, compact) : buildSentenceFaces(item, compact);
+  }
+
+  // =========================================================================
+  // Badges, Categories, Focus, Grid, Stats Rendering
+  // =========================================================================
   function updateGlobalSrsBadges() {
     const now = Date.now();
-    const globalCounts = countStatuses(DATA.cards, now);
-    const catCounts = countStatuses(getCategoryBaseCards(), now);
+    const sentCounts = countStatuses('sentence', DATA.cards, now);
+    const vocabCounts = countStatuses('vocab', VOCAB_DECK, now);
+    const totalDue = sentCounts.due + vocabCounts.due;
 
-    headerDueSummaryEl.textContent = `今日待複習 ${globalCounts.due} 句 · 已熟記 ${globalCounts.mastered} 句`;
-    if (globalCounts.due > 0) {
-      navDueDotEl.textContent = String(globalCounts.due);
+    headerDueSummaryEl.textContent = `句子待複習 ${sentCounts.due} · 單字待複習 ${vocabCounts.due}`;
+    if (totalDue > 0) {
+      navDueDotEl.textContent = String(totalDue);
       navDueDotEl.classList.remove('hidden');
-      slimDueDotEl.textContent = String(globalCounts.due);
+      slimDueDotEl.textContent = String(totalDue);
       slimDueDotEl.classList.remove('hidden');
     } else {
       navDueDotEl.classList.add('hidden');
       slimDueDotEl.classList.add('hidden');
     }
 
-    const viewNames = { focus: '專注翻卡', grid: '全部卡片', stats: '複習紀錄' };
-    const filterNames = { all: '', due: ' · 到期複習', new: ' · 未學新卡', learning: ' · 學習中', mastered: ' · 已熟記' };
-    if (state.view === 'stats') {
-      slimStatusEl.textContent = '複習紀錄';
-    } else {
-      const catText = state.category === 'ALL' ? '全部情境' : state.category;
-      const filterSuffix = state.view === 'focus' ? (filterNames[state.srsFilter] || '') : '';
-      slimStatusEl.textContent = `${viewNames[state.view]} · ${catText}${filterSuffix}`;
-    }
+    const modeObj = curMode();
+    const catBase = getCategoryBaseItems(state.studyMode, modeObj.category);
+    const catCounts = countStatuses(state.studyMode, catBase, now);
 
     document.getElementById('filter-count-all').textContent = String(catCounts.all);
     document.getElementById('filter-count-due').textContent = String(catCounts.due);
@@ -876,22 +1193,36 @@
     document.getElementById('filter-count-mastered').textContent = String(catCounts.mastered);
 
     document.querySelectorAll('[data-srs-filter]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.srsFilter === state.srsFilter);
+      btn.classList.toggle('active', btn.dataset.srsFilter === modeObj.srsFilter);
     });
+
+    document.querySelectorAll('[data-study-mode]').forEach((btn) => {
+      btn.classList.toggle('active', state.view !== 'stats' && btn.dataset.studyMode === state.studyMode);
+    });
+
+    btnShuffle.setAttribute('aria-pressed', String(modeObj.shuffled));
+
+    const filterNames = { all: '', due: ' · 到期複習', new: ' · 未學新卡', learning: ' · 學習中', mastered: ' · 已熟記' };
+    if (state.view === 'stats') {
+      slimStatusEl.textContent = state.statsScope === 'vocab' ? '單字複習紀錄' : '句子複習紀錄';
+    } else {
+      const catText = modeObj.category === 'ALL' ? '全部情境' : modeObj.category;
+      const filterSuffix = state.view === 'focus' ? (filterNames[modeObj.srsFilter] || '') : ' · 全部卡片';
+      slimStatusEl.textContent = `${catText}${filterSuffix}`;
+    }
   }
 
   function renderCategories() {
-    const counts = new Map();
-    for (const card of DATA.cards) {
-      counts.set(card.category, (counts.get(card.category) || 0) + 1);
-    }
+    const scope = state.studyMode;
+    const modeObj = curMode();
+    const allItems = getScopeBucket(scope).items;
 
     const chips = [
-      { key: 'ALL', label: '全部情境', count: DATA.cards.length },
+      { key: 'ALL', label: '全部情境', count: allItems.length },
       ...DATA.categories.map((cat) => ({
         key: cat,
         label: cat,
-        count: counts.get(cat) || 0,
+        count: allItems.filter((item) => itemMatchesCategory(scope, item, cat)).length,
       })),
     ];
 
@@ -900,7 +1231,7 @@
         (c) => `
           <button
             type="button"
-            class="cat-chip ${state.category === c.key ? 'active' : ''}"
+            class="cat-chip ${modeObj.category === c.key ? 'active' : ''}"
             data-category="${escapeHtml(c.key)}"
           >
             <span>${escapeHtml(c.label)}</span>
@@ -911,9 +1242,9 @@
       .join('');
   }
 
-  function updateRatingPreview(card) {
-    if (!card) return;
-    const rec = getCardRecord(card.id);
+  function updateRatingPreview(item) {
+    if (!item) return;
+    const rec = getItemRecord(state.studyMode, item.id);
     const now = Date.now();
     for (const rating of ['again', 'hard', 'good', 'easy']) {
       const next = previewNextSchedule(rec, rating, now);
@@ -923,18 +1254,19 @@
   }
 
   function updateRatingPanelVisibility() {
-    const hasCards = state.deck.length > 0;
+    const modeObj = curMode();
+    const hasCards = modeObj.deck.length > 0;
     srsRatePanelEl.classList.toggle('hidden', !hasCards);
     if (!hasCards) return;
 
     srsRatePromptEl.classList.toggle('hidden', state.isFlipped);
     srsRateButtonsEl.classList.toggle('hidden', !state.isFlipped);
     if (state.isFlipped) {
-      updateRatingPreview(state.deck[state.index]);
+      updateRatingPreview(modeObj.deck[modeObj.index]);
     }
   }
 
-  function updateScrubberUI(index, total, card, isScrubbing = false) {
+  function updateScrubberUI(index, total, item, isScrubbing = false) {
     if (total === 0) {
       scrubberBarEl.classList.add('hidden');
       scrubberPreviewEl.textContent = '';
@@ -952,9 +1284,14 @@
     const pct = total <= 1 ? 100 : (index / (total - 1)) * 100;
     cardScrubberEl.style.background = `linear-gradient(90deg, var(--accent) 0%, #df6d4d ${pct}%, var(--bg-subtle) ${pct}%, var(--bg-subtle) 100%)`;
 
-    if (card) {
-      const snippet = state.direction === 'zh-ja' ? card.zh : card.ja;
-      scrubberPreviewEl.textContent = `#${String(card.id).padStart(2, '0')} · ${card.category} · ${snippet}`;
+    if (item) {
+      if (state.studyMode === 'vocab') {
+        const snippet = state.direction === 'zh-ja' ? item.meaning : item.word;
+        scrubberPreviewEl.textContent = `V${String(item.id).padStart(3, '0')} · ${snippet}`;
+      } else {
+        const snippet = state.direction === 'zh-ja' ? item.zh : item.ja;
+        scrubberPreviewEl.textContent = `#${String(item.id).padStart(2, '0')} · ${item.category} · ${snippet}`;
+      }
     } else {
       scrubberPreviewEl.textContent = '';
     }
@@ -963,7 +1300,8 @@
 
   function renderFocus() {
     updateGlobalSrsBadges();
-    const total = state.deck.length;
+    const modeObj = curMode();
+    const total = modeObj.deck.length;
 
     if (total === 0) {
       cardStageEl.classList.add('hidden');
@@ -975,13 +1313,14 @@
 
       deckCounterEl.textContent = '0 / 0';
 
+      const kind = state.studyMode === 'vocab' ? '單字' : '句子';
       const messages = {
-        due: ['目前沒有到期的複習卡片！', '做得很好！您可以先練習「未學新卡」或切換到「全部」自由複習。'],
-        new: ['此分類的新卡片都已學過了！', '可以切換至「到期複習」或「學習中」繼續鞏固記憶。'],
-        learning: ['目前沒有「學習中」的卡片', '開始翻卡並評分後，需要短期複習的句子會出現在這裡。'],
-        mastered: ['尚未有「已熟記」卡片', '連續記住並將複習間隔拉長至 7 天以上，卡片就會升級為「已熟記」。'],
+        due: [`目前沒有到期的${kind}複習卡片！`, `做得很好！您可以先練習「未學新卡」或切換到「全部」自由複習。`],
+        new: [`此分類的新${kind}卡片都已學過了！`, '可以切換至「到期複習」或「學習中」繼續鞏固記憶。'],
+        learning: [`目前沒有「學習中」的${kind}卡片`, '開始翻卡並評分後，需要短期複習的卡片會出現在這裡。'],
+        mastered: [`尚未有「已熟記」的${kind}卡片`, '連續記住並將複習間隔拉長至 7 天以上，卡片就會升級為「已熟記」。'],
       };
-      const [title, desc] = messages[state.srsFilter] || ['目前沒有符合條件的卡片', '請切換其他篩選條件。'];
+      const [title, desc] = messages[modeObj.srsFilter] || ['目前沒有符合條件的卡片', '請切換其他篩選條件。'];
       focusEmptyTitleEl.textContent = title;
       focusEmptyDescEl.textContent = desc;
       saveSessionState();
@@ -992,8 +1331,8 @@
     cardStageEl.classList.remove('hidden');
     focusNavBarEl.classList.remove('hidden');
 
-    const card = state.deck[state.index];
-    const { frontHtml, backHtml } = buildCardFaces(card, false);
+    const item = modeObj.deck[modeObj.index];
+    const { frontHtml, backHtml } = buildFacesForScope(state.studyMode, item, false);
 
     focusFrontEl.innerHTML = frontHtml;
     focusBackEl.innerHTML = backHtml;
@@ -1001,21 +1340,38 @@
     focusCardEl.classList.toggle('is-flipped', state.isFlipped);
     focusCardEl.setAttribute('aria-pressed', String(state.isFlipped));
 
-    deckCounterEl.textContent = `${state.index + 1} / ${total}`;
-    updateScrubberUI(state.index, total, card, false);
+    deckCounterEl.textContent = `${modeObj.index + 1} / ${total}`;
+    updateScrubberUI(modeObj.index, total, item, false);
 
-    btnPrev.disabled = state.index === 0;
-    btnNext.disabled = state.index === total - 1;
+    btnPrev.disabled = modeObj.index === 0;
+    btnNext.disabled = modeObj.index === total - 1;
     btnFlip.querySelector('span').textContent = state.isFlipped ? '翻回正面' : '翻看答案';
 
     updateRatingPanelVisibility();
     saveSessionState();
   }
 
-  function getGridCards() {
-    const base = getCategoryBaseCards();
+  function getGridItems() {
+    const scope = state.studyMode;
+    const base = getCategoryBaseItems(scope, curMode().category);
     const q = state.searchQuery.trim().toLowerCase();
     if (!q) return base;
+
+    if (scope === 'vocab') {
+      return base.filter(
+        (v) =>
+          v.word.toLowerCase().includes(q) ||
+          (v.reading && v.reading.toLowerCase().includes(q)) ||
+          (v.romaji && v.romaji.toLowerCase().includes(q)) ||
+          v.meaning.toLowerCase().includes(q) ||
+          (v.mnemonic && v.mnemonic.toLowerCase().includes(q)) ||
+          (Array.isArray(v.collocations) &&
+            v.collocations.some(
+              (col) => col.ja.toLowerCase().includes(q) || col.zh.toLowerCase().includes(q)
+            ))
+      );
+    }
+
     return base.filter(
       (c) =>
         c.zh.toLowerCase().includes(q) ||
@@ -1041,8 +1397,9 @@
 
   function renderGrid() {
     updateGlobalSrsBadges();
-    const list = getGridCards();
-    gridCountEl.textContent = `顯示 ${list.length} 張`;
+    const scope = state.studyMode;
+    const list = getGridItems();
+    gridCountEl.textContent = `顯示 ${list.length} 張${scope === 'vocab' ? '單字卡' : '句子卡'}`;
 
     if (list.length === 0) {
       cardsGridEl.innerHTML = `
@@ -1054,18 +1411,19 @@
     }
 
     cardsGridEl.innerHTML = list
-      .map((card) => {
-        const { frontHtml, backHtml } = buildCardFaces(card, true);
-        const flipped = state.gridFlippedIds.has(card.id);
+      .map((item) => {
+        const { frontHtml, backHtml } = buildFacesForScope(scope, item, true);
+        const key = `${scope}:${item.id}`;
+        const flipped = state.gridFlippedIds.has(key);
         return `
           <div class="grid-card-wrap">
             <div
               class="grid-flashcard ${flipped ? 'is-flipped' : ''}"
-              data-card-id="${card.id}"
+              data-card-key="${key}"
               role="button"
               tabindex="0"
               aria-pressed="${flipped}"
-              aria-label="第 ${card.id} 題卡片，點擊翻面"
+              aria-label="卡片，點擊翻面"
             >
               <div class="card-face card-front">${frontHtml}</div>
               <div class="card-face card-back">${backHtml}</div>
@@ -1077,7 +1435,7 @@
   }
 
   // =========================================================================
-  // Stats & Review Record Dashboard Rendering
+  // Stats & Review Record Dashboard (Dual Scope: Sentence / Vocab)
   // =========================================================================
   function renderBarColumns(container, items, mode) {
     const maxVal = Math.max(1, ...items.map((x) => x.value));
@@ -1105,26 +1463,37 @@
 
   function renderStats() {
     updateGlobalSrsBadges();
+    const scope = state.statsScope;
+    const bucket = getScopeBucket(scope);
+    const items = bucket.items;
     const now = Date.now();
-    const counts = countStatuses(DATA.cards, now);
+    const counts = countStatuses(scope, items, now);
+    const unit = bucket.unit;
 
-    // KPIs
+    statsSentenceTotalEl.textContent = String(DATA.cards.length);
+    statsVocabTotalEl.textContent = String(VOCAB_DECK.length);
+
+    document.querySelectorAll('[data-stats-scope]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.statsScope === scope);
+    });
+
     kpiDueCountEl.textContent = String(counts.due);
     kpiDueSubEl.textContent =
       counts.due > 0
-        ? `目前有 ${counts.due} 句待複習，建議趁記憶鮮明時加強`
-        : `目前沒有到期卡片，還有 ${counts.new} 句未學新卡`;
-    btnStartDue.textContent = counts.due > 0 ? `開始複習 (${counts.due}) →` : '開始學習新卡 →';
+        ? `目前有 ${counts.due} ${unit}待複習，建議趁記憶鮮明時加強`
+        : `目前沒有到期卡片，還有 ${counts.new} ${unit}未學新卡`;
+    btnStartDue.textContent = counts.due > 0 ? `開始複習 (${counts.due}) →` : `開始學習新${scope === 'vocab' ? '單字' : '句子'} →`;
 
     kpiMasteredCountEl.textContent = String(counts.mastered);
-    const masteryPct = Math.round((counts.mastered / DATA.cards.length) * 100);
+    kpiMasteredTotalEl.textContent = `/ ${items.length} ${unit}`;
+    const masteryPct = items.length ? Math.round((counts.mastered / items.length) * 100) : 0;
     kpiMasteredBarEl.style.width = `${masteryPct}%`;
     kpiMasteredSubEl.textContent = `學習中 ${counts.learning} · 待複習 ${counts.due} · 未學 ${counts.new}`;
 
     const todayKey = toDateKey(now);
-    const todayRec = srsStore.daily[todayKey] || { reviewed: 0 };
-    const totalReviews = Object.values(srsStore.daily).reduce((s, d) => s + (d.reviewed || 0), 0);
-    const totalPassed = Object.values(srsStore.daily).reduce(
+    const todayRec = bucket.daily[todayKey] || { reviewed: 0 };
+    const totalReviews = Object.values(bucket.daily).reduce((s, d) => s + (d.reviewed || 0), 0);
+    const totalPassed = Object.values(bucket.daily).reduce(
       (s, d) => s + (d.hard || 0) + (d.good || 0) + (d.easy || 0),
       0
     );
@@ -1132,7 +1501,7 @@
     kpiTodayReviewsEl.textContent = String(todayRec.reviewed || 0);
     kpiTotalReviewsEl.textContent = `累計完成 ${totalReviews} 次複習`;
 
-    const streak = computeStreak(now);
+    const streak = computeStreak(scope, now);
     kpiStreakDaysEl.textContent = String(streak);
     if (totalReviews > 0) {
       const rate = Math.round((totalPassed / totalReviews) * 100);
@@ -1141,15 +1510,15 @@
       kpiRetentionSubEl.textContent = '翻卡評分後開始統計';
     }
 
-    // 7-day forecast (Today + next 6 days)
+    // 7-day forecast
     const todayStart = startOfLocalDay(now);
     const forecast = [];
     for (let offset = 0; offset < 7; offset++) {
       const dayStart = todayStart + offset * DAY_MS;
       const dayEnd = dayStart + DAY_MS;
       let cnt = 0;
-      for (const c of DATA.cards) {
-        const rec = getCardRecord(c.id);
+      for (const item of items) {
+        const rec = getItemRecord(scope, item.id);
         if (!rec || !rec.dueAt) continue;
         if (offset === 0) {
           if (rec.dueAt < dayEnd) cnt += 1;
@@ -1168,7 +1537,7 @@
     for (let offset = 6; offset >= 0; offset--) {
       const d = new Date(todayStart - offset * DAY_MS);
       const key = toDateKey(d);
-      const val = (srsStore.daily[key] && srsStore.daily[key].reviewed) || 0;
+      const val = (bucket.daily[key] && bucket.daily[key].reviewed) || 0;
       const label = offset === 0 ? '今日' : `${d.getMonth() + 1}/${d.getDate()}`;
       activity.push({ label, value: val, isToday: offset === 0 });
     }
@@ -1177,8 +1546,8 @@
     // 12 Scenarios mastery breakdown
     scenarioProgressListEl.innerHTML = DATA.categories
       .map((cat) => {
-        const list = DATA.cards.filter((c) => c.category === cat);
-        const c = countStatuses(list, now);
+        const list = items.filter((item) => itemMatchesCategory(scope, item, cat));
+        const c = countStatuses(scope, list, now);
         const total = list.length || 1;
         const pMaster = (c.mastered / total) * 100;
         const pLearn = (c.learning / total) * 100;
@@ -1187,7 +1556,7 @@
           <div class="scenario-row">
             <div class="scenario-row-top">
               <span class="scenario-name">${escapeHtml(cat)}</span>
-              <button type="button" class="scenario-mini-btn" data-jump-category="${escapeHtml(cat)}">練習</button>
+              <button type="button" class="scenario-mini-btn" data-jump-category="${escapeHtml(cat)}" data-jump-scope="${scope}">練習</button>
             </div>
             <div class="scenario-bar-stack" aria-hidden="true">
               <div class="seg-mastered" style="width:${pMaster}%"></div>
@@ -1203,14 +1572,14 @@
       })
       .join('');
 
-    // Tab: Schedule table (sorted: due first, then earliest dueAt, then new)
+    // Schedule table
     const statusOrder = { due: 0, learning: 1, mastered: 2, new: 3 };
-    const sortedCards = [...DATA.cards].sort((a, b) => {
-      const sa = getCardStatus(a.id, now);
-      const sb = getCardStatus(b.id, now);
+    const sorted = [...items].sort((a, b) => {
+      const sa = getItemStatus(scope, a.id, now);
+      const sb = getItemStatus(scope, b.id, now);
       if (statusOrder[sa] !== statusOrder[sb]) return statusOrder[sa] - statusOrder[sb];
-      const ra = getCardRecord(a.id);
-      const rb = getCardRecord(b.id);
+      const ra = getItemRecord(scope, a.id);
+      const rb = getItemRecord(scope, b.id);
       if (ra && rb && ra.dueAt !== rb.dueAt) return (ra.dueAt || 0) - (rb.dueAt || 0);
       return a.id - b.id;
     });
@@ -1220,7 +1589,7 @@
         <thead>
           <tr>
             <th>#</th>
-            <th>日文 / 中文</th>
+            <th>${scope === 'vocab' ? '單字 / 中文意思' : '日文 / 中文'}</th>
             <th>狀態</th>
             <th>下次複習</th>
             <th>次數</th>
@@ -1228,23 +1597,28 @@
           </tr>
         </thead>
         <tbody>
-          ${sortedCards
-            .map((card) => {
-              const rec = getCardRecord(card.id);
+          ${sorted
+            .map((item) => {
+              const rec = getItemRecord(scope, item.id);
               const dueText = rec && rec.dueAt ? formatRelativeDue(rec.dueAt, now) : '—';
               const reviews = rec ? rec.totalReviews || 0 : 0;
+              const code = scope === 'vocab' ? `V${String(item.id).padStart(3, '0')}` : `#${String(item.id).padStart(2, '0')}`;
+              const mainText = scope === 'vocab'
+                ? `${item.word}${item.reading ? `（${item.reading}）` : ''}`
+                : item.ja;
+              const subText = scope === 'vocab' ? item.meaning : item.zh;
               return `
                 <tr>
-                  <td>#${String(card.id).padStart(2, '0')}</td>
+                  <td>${code}</td>
                   <td>
-                    <span class="sched-phrase">${escapeHtml(card.ja)}</span>
-                    <span class="sched-zh">${escapeHtml(card.zh)}</span>
+                    <span class="sched-phrase">${escapeHtml(mainText)}</span>
+                    <span class="sched-zh">${escapeHtml(subText)}</span>
                   </td>
-                  <td>${statusBadgeHtml(card.id)}</td>
+                  <td>${statusBadgeHtml(scope, item.id)}</td>
                   <td>${escapeHtml(dueText)}</td>
                   <td>${reviews}</td>
                   <td>
-                    <button type="button" class="sched-jump-btn" data-jump-card="${card.id}">練習</button>
+                    <button type="button" class="sched-jump-btn" data-jump-card="${item.id}" data-jump-scope="${scope}">練習</button>
                   </td>
                 </tr>
               `;
@@ -1254,30 +1628,31 @@
       </table>
     `;
 
-    // Tab: Recent review log
-    if (srsStore.history.length === 0) {
+    // History log
+    if (bucket.history.length === 0) {
       logTabHistoryEl.innerHTML = `
         <div class="empty-state">
-          尚無複習紀錄。前往「專注翻卡」翻面並點擊記憶評分（再複習／有點難／記住了／很簡單），系統就會自動建立您的間隔複習紀錄。
+          尚無${scope === 'vocab' ? '單字' : '句子'}複習紀錄。翻面後點擊記憶評分，系統就會自動記錄您的間隔複習歷程。
         </div>
       `;
     } else {
       logTabHistoryEl.innerHTML = `
         <div class="history-list">
-          ${srsStore.history
+          ${bucket.history
             .slice(0, 50)
             .map((entry) => {
-              const card = cardById.get(entry.cardId);
               const meta = RATING_META[entry.rating] || { label: entry.rating, cls: 'good' };
-              const ja = card ? card.ja : `#${entry.cardId}`;
-              const zh = card ? card.zh : '';
+              const item = scope === 'vocab' ? vocabById.get(entry.cardId) : cardById.get(entry.cardId);
+              const code = scope === 'vocab' ? `V${String(entry.cardId).padStart(3, '0')}` : `#${String(entry.cardId).padStart(2, '0')}`;
+              const mainText = item ? (scope === 'vocab' ? item.word : item.ja) : code;
+              const subText = item ? (scope === 'vocab' ? item.meaning : item.zh) : '';
               return `
                 <div class="history-item">
                   <div class="history-left">
                     <span class="history-rating-badge ${meta.cls}">${meta.label}</span>
                     <div>
-                      <div class="sched-phrase">#${String(entry.cardId).padStart(2, '0')} ${escapeHtml(ja)}</div>
-                      <div class="sched-zh">${escapeHtml(zh)}</div>
+                      <div class="sched-phrase">${code} ${escapeHtml(mainText)}</div>
+                      <div class="sched-zh">${escapeHtml(subText)}</div>
                     </div>
                   </div>
                   <div class="history-right">
@@ -1295,6 +1670,9 @@
     logTabHistoryEl.classList.toggle('hidden', state.logTab !== 'history');
   }
 
+  // =========================================================================
+  // View & Navigation Helpers
+  // =========================================================================
   function setMenuOpen(open) {
     state.menuOpen = Boolean(open);
     menuDrawerEl.classList.toggle('hidden', !state.menuOpen);
@@ -1302,9 +1680,25 @@
     menuToggleLabelEl.textContent = state.menuOpen ? '收合' : '選單';
   }
 
+  function switchStudyMode(mode, targetView = 'focus') {
+    stopAudio();
+    state.studyMode = mode;
+    state.statsScope = mode;
+    state.isFlipped = false;
+    state.revealedVocabWords.clear();
+    if (state.modes[mode].deck.length === 0) {
+      rebuildDeckForMode(mode, false);
+    }
+    renderCategories();
+    switchView(targetView);
+  }
+
   function switchView(view) {
     stopAudio();
     state.view = view;
+    if (view === 'stats') {
+      state.statsScope = state.studyMode;
+    }
     document.querySelectorAll('[data-view]').forEach((b) => {
       b.classList.toggle('active', b.dataset.view === view);
     });
@@ -1329,7 +1723,8 @@
   }
 
   function toggleFocusFlip() {
-    if (state.deck.length === 0) return;
+    const modeObj = curMode();
+    if (modeObj.deck.length === 0) return;
     state.isFlipped = !state.isFlipped;
     focusCardEl.classList.toggle('is-flipped', state.isFlipped);
     focusCardEl.setAttribute('aria-pressed', String(state.isFlipped));
@@ -1338,44 +1733,65 @@
   }
 
   function goToCard(newIndex) {
-    if (newIndex < 0 || newIndex >= state.deck.length) return;
+    const modeObj = curMode();
+    if (newIndex < 0 || newIndex >= modeObj.deck.length) return;
     stopAudio();
-    state.index = newIndex;
+    modeObj.index = newIndex;
     state.isFlipped = false;
+    state.revealedVocabWords.clear();
     renderFocus();
   }
 
+  function jumpToItem(scope, targetId, openFlipped = false) {
+    stopAudio();
+    state.studyMode = scope;
+    state.statsScope = scope;
+    const modeObj = state.modes[scope];
+    modeObj.category = 'ALL';
+    modeObj.srsFilter = 'all';
+    modeObj.shuffled = false;
+    rebuildDeckForMode(scope, false);
+    const idx = modeObj.deck.findIndex((c) => c.id === targetId);
+    modeObj.index = idx >= 0 ? idx : 0;
+    state.isFlipped = Boolean(openFlipped);
+    state.revealedVocabWords.clear();
+    renderCategories();
+    setMenuOpen(false);
+    switchView('focus');
+  }
+
   function handleRateCurrentCard(rating) {
-    if (state.view !== 'focus' || state.deck.length === 0 || !state.isFlipped) return;
-    const card = state.deck[state.index];
-    if (!card) return;
+    const modeObj = curMode();
+    if (state.view !== 'focus' || modeObj.deck.length === 0 || !state.isFlipped) return;
+    const item = modeObj.deck[modeObj.index];
+    if (!item) return;
 
     stopAudio();
-    const next = recordCardReview(card.id, rating);
+    const next = recordItemReview(state.studyMode, item.id, rating);
     const meta = RATING_META[rating];
     showToast(`已記錄「${meta.label}」· 下次複習：${next.label}`);
 
-    if (state.srsFilter === 'all') {
-      if (state.index < state.deck.length - 1) {
-        state.index += 1;
+    if (modeObj.srsFilter === 'all') {
+      if (modeObj.index < modeObj.deck.length - 1) {
+        modeObj.index += 1;
       }
       state.isFlipped = false;
+      state.revealedVocabWords.clear();
       renderFocus();
       return;
     }
 
-    if (state.srsFilter === 'due' && rating === 'again') {
-      // Re-queue "again" card at the end of current session so user sees it again shortly
-      const [current] = state.deck.splice(state.index, 1);
-      state.deck.push(current);
-      if (state.index >= state.deck.length) state.index = 0;
+    if (modeObj.srsFilter === 'due' && rating === 'again') {
+      const [current] = modeObj.deck.splice(modeObj.index, 1);
+      modeObj.deck.push(current);
+      if (modeObj.index >= modeObj.deck.length) modeObj.index = 0;
       state.isFlipped = false;
+      state.revealedVocabWords.clear();
       renderFocus();
       return;
     }
 
-    // Card status changed; refresh filtered queue keeping position
-    rebuildDeck(true);
+    rebuildDeckForMode(state.studyMode, true);
     renderFocus();
   }
 
@@ -1386,6 +1802,15 @@
     setMenuOpen(!state.menuOpen);
   });
 
+  document.querySelectorAll('[data-study-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.studyMode;
+      const targetView = state.view === 'grid' ? 'grid' : 'focus';
+      if (mode === state.studyMode && state.view === targetView) return;
+      switchStudyMode(mode, targetView);
+    });
+  });
+
   document.querySelectorAll('[data-direction]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const dir = btn.dataset.direction;
@@ -1393,10 +1818,12 @@
       stopAudio();
       state.direction = dir;
       state.isFlipped = false;
+      state.revealedVocabWords.clear();
       state.gridFlippedIds.clear();
       document.querySelectorAll('[data-direction]').forEach((b) => {
         b.classList.toggle('active', b.dataset.direction === dir);
       });
+      saveSessionState();
       renderAll();
     });
   });
@@ -1405,7 +1832,7 @@
     btn.addEventListener('click', () => {
       const view = btn.dataset.view;
       if (view === state.view) return;
-      if (view === 'focus') rebuildDeck(true);
+      if (view === 'focus') rebuildDeckForMode(state.studyMode, true);
       switchView(view);
     });
   });
@@ -1413,10 +1840,11 @@
   document.querySelectorAll('[data-srs-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const filter = btn.dataset.srsFilter;
-      if (filter === state.srsFilter) return;
+      const modeObj = curMode();
+      if (filter === modeObj.srsFilter) return;
       stopAudio();
-      state.srsFilter = filter;
-      rebuildDeck(false);
+      modeObj.srsFilter = filter;
+      rebuildDeckForMode(state.studyMode, false);
       renderFocus();
     });
   });
@@ -1424,6 +1852,15 @@
   document.querySelectorAll('[data-rating]').forEach((btn) => {
     btn.addEventListener('click', () => {
       handleRateCurrentCard(btn.dataset.rating);
+    });
+  });
+
+  document.querySelectorAll('[data-stats-scope]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const scope = btn.dataset.statsScope;
+      if (scope === state.statsScope) return;
+      state.statsScope = scope;
+      renderStats();
     });
   });
 
@@ -1444,64 +1881,102 @@
     const chip = e.target.closest('.cat-chip');
     if (!chip) return;
     const cat = chip.dataset.category;
-    if (cat === state.category) return;
+    const modeObj = curMode();
+    if (cat === modeObj.category) return;
     stopAudio();
-    state.category = cat;
+    modeObj.category = cat;
     state.gridFlippedIds.clear();
-    rebuildDeck(false);
+    rebuildDeckForMode(state.studyMode, false);
     renderCategories();
     renderAll();
   });
 
-  // Delegated handlers for audio & stats quick-jump buttons
+  // Delegated interactive handlers inside cards & stats
   document.addEventListener('click', (e) => {
+    // Toggle vocab self-test mask on sentence card
+    const maskBtn = e.target.closest('[data-toggle-vocab-mask]');
+    if (maskBtn) {
+      e.stopPropagation();
+      state.vocabMask = !state.vocabMask;
+      state.revealedVocabWords.clear();
+      saveSessionState();
+      renderFocus();
+      showToast(state.vocabMask ? '已開啟重點單字遮罩自測（點單字揭曉）' : '已關閉單字遮罩，顯示全部詞義');
+      return;
+    }
+
+    // Jump from sentence card's right-side vocab item to dedicated Vocab Card
+    const openVocabBtn = e.target.closest('[data-open-vocab-word]');
+    if (openVocabBtn) {
+      e.stopPropagation();
+      const word = openVocabBtn.dataset.openVocabWord;
+      const entry = vocabByWord.get(word);
+      if (entry) {
+        jumpToItem('vocab', entry.id, true);
+        showToast(`已跳至單字記憶卡：「${entry.word}」`);
+      }
+      return;
+    }
+
+    // Speak single word or collocation (and reveal if masked!)
     const speakWordBtn = e.target.closest('[data-speak-word]');
     if (speakWordBtn) {
       e.stopPropagation();
-      speakText(speakWordBtn.dataset.speakWord, 1.0, speakWordBtn);
+      const vocabWord = speakWordBtn.dataset.vocabWord;
+      const speakPayload = speakWordBtn.dataset.speakWord;
+      if (vocabWord && state.vocabMask && !state.revealedVocabWords.has(vocabWord)) {
+        state.revealedVocabWords.add(vocabWord);
+        renderFocus();
+        // Find newly rendered button to highlight speaking state
+        const freshBtn = focusBackEl.querySelector(`[data-vocab-word="${CSS.escape(vocabWord)}"]`);
+        speakText(speakPayload, 1.0, freshBtn || null);
+      } else {
+        speakText(speakPayload, 1.0, speakWordBtn);
+      }
       return;
     }
 
+    // Speak full sentence or vocab hero
     const speakBtn = e.target.closest('[data-speak-id]');
     if (speakBtn) {
       e.stopPropagation();
+      const scope = speakBtn.dataset.speakScope || state.studyMode;
       const id = Number(speakBtn.dataset.speakId);
       const rate = parseFloat(speakBtn.dataset.rate || '1.0');
-      const card = cardById.get(id);
-      if (card) speakCard(card, rate, speakBtn);
+      const item = scope === 'vocab' ? vocabById.get(id) : cardById.get(id);
+      if (item) speakCurrentItem(item, scope, rate, speakBtn);
       return;
     }
 
+    // Jump to category from Stats
     const jumpCatBtn = e.target.closest('[data-jump-category]');
     if (jumpCatBtn) {
-      state.category = jumpCatBtn.dataset.jumpCategory;
-      state.srsFilter = 'all';
+      const scope = jumpCatBtn.dataset.jumpScope || state.statsScope;
+      state.studyMode = scope;
+      const modeObj = state.modes[scope];
+      modeObj.category = jumpCatBtn.dataset.jumpCategory;
+      modeObj.srsFilter = 'all';
       renderCategories();
-      rebuildDeck(false);
+      rebuildDeckForMode(scope, false);
       setMenuOpen(false);
       switchView('focus');
       return;
     }
 
+    // Jump to specific sentence or vocab card (from Stats OR from Vocab source sentence links!)
     const jumpCardBtn = e.target.closest('[data-jump-card]');
     if (jumpCardBtn) {
+      e.stopPropagation();
+      const scope = jumpCardBtn.dataset.jumpScope || state.statsScope;
       const targetId = Number(jumpCardBtn.dataset.jumpCard);
-      state.category = 'ALL';
-      state.srsFilter = 'all';
-      state.shuffled = false;
-      btnShuffle.setAttribute('aria-pressed', 'false');
-      renderCategories();
-      rebuildDeck(false);
-      const idx = state.deck.findIndex((c) => c.id === targetId);
-      state.index = idx >= 0 ? idx : 0;
-      state.isFlipped = false;
-      setMenuOpen(false);
-      switchView('focus');
+      jumpToItem(scope, targetId, false);
     }
   });
 
   focusCardEl.addEventListener('click', (e) => {
-    if (e.target.closest('[data-speak-id], [data-speak-word]')) return;
+    if (e.target.closest('[data-speak-id], [data-speak-word], [data-toggle-vocab-mask], [data-open-vocab-word], [data-jump-card]')) {
+      return;
+    }
     toggleFocusFlip();
   });
 
@@ -1513,25 +1988,28 @@
   });
 
   btnFlip.addEventListener('click', toggleFocusFlip);
-  btnPrev.addEventListener('click', () => goToCard(state.index - 1));
-  btnNext.addEventListener('click', () => goToCard(state.index + 1));
+  btnPrev.addEventListener('click', () => goToCard(curMode().index - 1));
+  btnNext.addEventListener('click', () => goToCard(curMode().index + 1));
 
   // Quick Jump Slider (拉 bar) interactions
   cardScrubberEl.addEventListener('input', (e) => {
-    const total = state.deck.length;
+    const modeObj = curMode();
+    const total = modeObj.deck.length;
     if (total === 0) return;
     const newIndex = Math.max(0, Math.min(total - 1, Number(e.target.value) - 1));
     stopAudio();
-    state.index = newIndex;
+    modeObj.index = newIndex;
     state.isFlipped = false;
+    state.revealedVocabWords.clear();
     renderFocus();
-    updateScrubberUI(state.index, total, state.deck[state.index], true);
+    updateScrubberUI(modeObj.index, total, modeObj.deck[modeObj.index], true);
   });
 
   cardScrubberEl.addEventListener('change', () => {
-    const total = state.deck.length;
+    const modeObj = curMode();
+    const total = modeObj.deck.length;
     if (total > 0) {
-      updateScrubberUI(state.index, total, state.deck[state.index], false);
+      updateScrubberUI(modeObj.index, total, modeObj.deck[modeObj.index], false);
     }
     saveSessionState();
   });
@@ -1541,22 +2019,25 @@
 
   btnShuffle.addEventListener('click', () => {
     stopAudio();
-    state.shuffled = !state.shuffled;
-    btnShuffle.setAttribute('aria-pressed', String(state.shuffled));
-    rebuildDeck(false);
+    const modeObj = curMode();
+    modeObj.shuffled = !modeObj.shuffled;
+    btnShuffle.setAttribute('aria-pressed', String(modeObj.shuffled));
+    rebuildDeckForMode(state.studyMode, false);
     renderFocus();
   });
 
   btnReset.addEventListener('click', () => {
     stopAudio();
-    state.index = 0;
+    const modeObj = curMode();
+    modeObj.index = 0;
     state.isFlipped = false;
+    state.revealedVocabWords.clear();
     renderFocus();
   });
 
   btnEmptyAll.addEventListener('click', () => {
-    state.srsFilter = 'all';
-    rebuildDeck(false);
+    curMode().srsFilter = 'all';
+    rebuildDeckForMode(state.studyMode, false);
     renderFocus();
   });
 
@@ -1565,16 +2046,19 @@
   });
 
   btnStartDue.addEventListener('click', () => {
-    const counts = countStatuses(DATA.cards, Date.now());
-    state.category = 'ALL';
-    state.srsFilter = counts.due > 0 ? 'due' : counts.new > 0 ? 'new' : 'all';
+    const scope = state.statsScope;
+    const counts = countStatuses(scope, getScopeBucket(scope).items, Date.now());
+    state.studyMode = scope;
+    const modeObj = state.modes[scope];
+    modeObj.category = 'ALL';
+    modeObj.srsFilter = counts.due > 0 ? 'due' : counts.new > 0 ? 'new' : 'all';
     renderCategories();
-    rebuildDeck(false);
+    rebuildDeckForMode(scope, false);
     setMenuOpen(false);
     switchView('focus');
   });
 
-  // Backup Export / Import / Clear
+  // Backup Export / Import / Clear (Includes BOTH Sentence & Vocab SRS!)
   btnExportSrs.addEventListener('click', () => {
     const payload = JSON.stringify(srsStore, null, 2);
     const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
@@ -1586,7 +2070,7 @@
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    showToast('已匯出間隔複習紀錄 JSON 檔案');
+    showToast('已匯出句子＋單字間隔複習紀錄 JSON 檔案');
   });
 
   btnImportSrs.addEventListener('click', () => {
@@ -1605,15 +2089,19 @@
           throw new Error('Invalid format');
         }
         srsStore = {
-          version: 1,
+          version: 2,
           cards: parsed.cards || {},
           daily: parsed.daily && typeof parsed.daily === 'object' ? parsed.daily : {},
           history: Array.isArray(parsed.history) ? parsed.history : [],
+          vocabCards: parsed.vocabCards && typeof parsed.vocabCards === 'object' ? parsed.vocabCards : {},
+          vocabDaily: parsed.vocabDaily && typeof parsed.vocabDaily === 'object' ? parsed.vocabDaily : {},
+          vocabHistory: Array.isArray(parsed.vocabHistory) ? parsed.vocabHistory : [],
         };
         saveSrsStore();
-        rebuildDeck(false);
+        rebuildDeckForMode('sentence', false);
+        rebuildDeckForMode('vocab', false);
         renderAll();
-        showToast('已成功匯入間隔複習紀錄！');
+        showToast('已成功匯入句子與單字複習紀錄！');
       } catch {
         showToast('檔案格式錯誤，請選擇先前匯出的 JSON 紀錄檔。');
       }
@@ -1622,27 +2110,36 @@
   });
 
   btnClearSrs.addEventListener('click', () => {
-    const ok = window.confirm('確定要清除所有間隔複習紀錄與排程嗎？此動作無法復原（建議先匯出備份）。');
+    const scopeName = state.statsScope === 'vocab' ? '單字' : '句子';
+    const ok = window.confirm(`確定要清除所有「${scopeName}」的間隔複習紀錄與排程嗎？此動作無法復原（建議先匯出備份）。`);
     if (!ok) return;
-    srsStore = createEmptyStore();
+    if (state.statsScope === 'vocab') {
+      srsStore.vocabCards = {};
+      srsStore.vocabDaily = {};
+      srsStore.vocabHistory = [];
+    } else {
+      srsStore.cards = {};
+      srsStore.daily = {};
+      srsStore.history = [];
+    }
     saveSrsStore();
-    rebuildDeck(false);
+    rebuildDeckForMode(state.statsScope, false);
     renderAll();
-    showToast('已清除所有複習紀錄');
+    showToast(`已清除所有${scopeName}複習紀錄`);
   });
 
   // Grid interactions
   cardsGridEl.addEventListener('click', (e) => {
-    if (e.target.closest('[data-speak-id], [data-speak-word]')) return;
+    if (e.target.closest('[data-speak-id], [data-speak-word], [data-open-vocab-word], [data-jump-card]')) return;
     const cardEl = e.target.closest('.grid-flashcard');
     if (!cardEl) return;
-    const id = Number(cardEl.dataset.cardId);
-    if (state.gridFlippedIds.has(id)) {
-      state.gridFlippedIds.delete(id);
+    const key = cardEl.dataset.cardKey;
+    if (state.gridFlippedIds.has(key)) {
+      state.gridFlippedIds.delete(key);
       cardEl.classList.remove('is-flipped');
       cardEl.setAttribute('aria-pressed', 'false');
     } else {
-      state.gridFlippedIds.add(id);
+      state.gridFlippedIds.add(key);
       cardEl.classList.add('is-flipped');
       cardEl.setAttribute('aria-pressed', 'true');
     }
@@ -1662,7 +2159,8 @@
   });
 
   btnFlipAll.addEventListener('click', () => {
-    getGridCards().forEach((c) => state.gridFlippedIds.add(c.id));
+    const scope = state.studyMode;
+    getGridItems().forEach((item) => state.gridFlippedIds.add(`${scope}:${item.id}`));
     renderGrid();
   });
 
@@ -1679,16 +2177,17 @@
 
     if (e.key === 'ArrowRight') {
       e.preventDefault();
-      goToCard(state.index + 1);
+      goToCard(curMode().index + 1);
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      goToCard(state.index - 1);
+      goToCard(curMode().index - 1);
     } else if (e.key === ' ' && document.activeElement !== focusCardEl) {
       e.preventDefault();
       toggleFocusFlip();
     } else if (e.key === 's' || e.key === 'S') {
-      const current = state.deck[state.index];
-      if (current) speakCard(current, 1.0);
+      const modeObj = curMode();
+      const current = modeObj.deck[modeObj.index];
+      if (current) speakCurrentItem(current, state.studyMode, 1.0);
     } else if (state.isFlipped && ['1', '2', '3', '4'].includes(e.key)) {
       e.preventDefault();
       const map = { '1': 'again', '2': 'hard', '3': 'good', '4': 'easy' };
@@ -1717,8 +2216,8 @@
       touchStartX = null;
       touchStartY = null;
       if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-        if (dx < 0) goToCard(state.index + 1);
-        else goToCard(state.index - 1);
+        if (dx < 0) goToCard(curMode().index + 1);
+        else goToCard(curMode().index - 1);
       }
     },
     { passive: true }
@@ -1734,11 +2233,60 @@
     `;
   }
 
-  // Restore previous session state if available
+  // Restore Session (Supports both v1 and v2 saved formats!)
+  function restoreModeFromSaved(scope, savedMode) {
+    const modeObj = state.modes[scope];
+    if (!savedMode || typeof savedMode !== 'object') {
+      rebuildDeckForMode(scope, false);
+      return false;
+    }
+
+    if (savedMode.category === 'ALL' || DATA.categories.includes(savedMode.category)) {
+      modeObj.category = savedMode.category;
+    }
+    if (['all', 'due', 'new', 'learning', 'mastered'].includes(savedMode.srsFilter)) {
+      modeObj.srsFilter = savedMode.srsFilter;
+    }
+    modeObj.shuffled = Boolean(savedMode.shuffled);
+
+    rebuildDeckForMode(scope, false);
+
+    if (modeObj.shuffled && Array.isArray(savedMode.deckOrder) && savedMode.deckOrder.length > 0 && modeObj.deck.length > 0) {
+      const currentMap = new Map(modeObj.deck.map((c) => [c.id, c]));
+      const ordered = [];
+      for (const id of savedMode.deckOrder) {
+        if (currentMap.has(id)) {
+          ordered.push(currentMap.get(id));
+          currentMap.delete(id);
+        }
+      }
+      for (const leftover of currentMap.values()) {
+        ordered.push(leftover);
+      }
+      modeObj.deck = ordered;
+    }
+
+    if (modeObj.deck.length > 0) {
+      let restoredIdx = -1;
+      if (savedMode.cardId != null) {
+        restoredIdx = modeObj.deck.findIndex((c) => c.id === Number(savedMode.cardId));
+      }
+      if (restoredIdx < 0 && typeof savedMode.index === 'number') {
+        restoredIdx = Math.max(0, Math.min(modeObj.deck.length - 1, savedMode.index));
+      }
+      if (restoredIdx >= 0) {
+        modeObj.index = restoredIdx;
+        return restoredIdx > 0;
+      }
+    }
+    return false;
+  }
+
   function restoreLastSession() {
     const saved = loadSessionState();
     if (!saved) {
-      rebuildDeck(false);
+      rebuildDeckForMode('sentence', false);
+      rebuildDeckForMode('vocab', false);
       return false;
     }
 
@@ -1749,50 +2297,21 @@
       });
     }
 
-    if (saved.category === 'ALL' || DATA.categories.includes(saved.category)) {
-      state.category = saved.category;
+    if (typeof saved.vocabMask === 'boolean') {
+      state.vocabMask = saved.vocabMask;
     }
 
-    if (['all', 'due', 'new', 'learning', 'mastered'].includes(saved.srsFilter)) {
-      state.srsFilter = saved.srsFilter;
+    if (saved.studyMode === 'vocab' || saved.studyMode === 'sentence') {
+      state.studyMode = saved.studyMode;
+      state.statsScope = saved.studyMode;
     }
 
-    state.shuffled = Boolean(saved.shuffled);
-    btnShuffle.setAttribute('aria-pressed', String(state.shuffled));
-
-    rebuildDeck(false);
-
-    // Restore exact shuffled order if saved
-    if (state.shuffled && Array.isArray(saved.deckOrder) && saved.deckOrder.length > 0 && state.deck.length > 0) {
-      const currentMap = new Map(state.deck.map((c) => [c.id, c]));
-      const ordered = [];
-      for (const id of saved.deckOrder) {
-        if (currentMap.has(id)) {
-          ordered.push(currentMap.get(id));
-          currentMap.delete(id);
-        }
-      }
-      for (const leftover of currentMap.values()) {
-        ordered.push(leftover);
-      }
-      state.deck = ordered;
-    }
-
-    if (state.deck.length > 0) {
-      let restoredIdx = -1;
-      if (saved.cardId != null) {
-        restoredIdx = state.deck.findIndex((c) => c.id === Number(saved.cardId));
-      }
-      if (restoredIdx < 0 && typeof saved.index === 'number') {
-        restoredIdx = Math.max(0, Math.min(state.deck.length - 1, saved.index));
-      }
-      if (restoredIdx >= 0) {
-        state.index = restoredIdx;
-        return restoredIdx > 0;
-      }
-    }
-
-    return false;
+    // Backward compatible with v1 session payload
+    const sentSaved = saved.sentence || (saved.cardId != null ? saved : null);
+    const vocabSaved = saved.vocab || null;
+    const sentResumed = restoreModeFromSaved('sentence', sentSaved);
+    const vocabResumed = restoreModeFromSaved('vocab', vocabSaved);
+    return state.studyMode === 'vocab' ? vocabResumed : sentResumed;
   }
 
   // Init
@@ -1800,7 +2319,9 @@
   const resumed = restoreLastSession();
   renderCategories();
   renderAll();
-  if (resumed && state.deck[state.index]) {
-    showToast(`已接續上次進度：第 ${state.index + 1} / ${state.deck.length} 張`);
+  if (resumed && curMode().deck[curMode().index]) {
+    const modeObj = curMode();
+    const label = state.studyMode === 'vocab' ? '單字' : '句子';
+    showToast(`已接續上次${label}進度：第 ${modeObj.index + 1} / ${modeObj.deck.length} 張`);
   }
 })();
