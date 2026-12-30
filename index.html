@@ -15,73 +15,95 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&family=Noto+Sans+TC:wght@400;500;700&family=Shippori+Mincho:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=6" />
+  <link rel="stylesheet" href="styles.css?v=7" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Header -->
-    <header class="topbar">
-      <div class="brand">
-        <div class="hanko" aria-hidden="true">食</div>
-        <div class="brand-text">
-          <h1>出國必備餐廳日文</h1>
-          <p class="subtitle">日中對照記憶練習卡 · 共 <span id="total-count">78</span> 句 · <span id="header-due-summary">今日待複習 0 句</span></p>
-        </div>
+    <!-- Slim Top Bar (Always Visible) -->
+    <div class="slim-bar">
+      <div class="slim-left">
+        <span class="hanko-mini" aria-hidden="true">食</span>
+        <span class="slim-status" id="slim-status">專注翻卡 · 全部情境</span>
       </div>
-
-      <div class="topbar-controls">
-        <div class="segmented" role="group" aria-label="練習方向">
-          <button type="button" class="seg-btn active" data-direction="zh-ja" id="dir-zh-ja">
-            看中文想日文
-          </button>
-          <button type="button" class="seg-btn" data-direction="ja-zh" id="dir-ja-zh">
-            看日文想中文
-          </button>
-        </div>
-
-        <div class="segmented" role="group" aria-label="檢視模式">
-          <button type="button" class="seg-btn active" data-view="focus" id="view-focus">
-            專注翻卡
-          </button>
-          <button type="button" class="seg-btn" data-view="grid" id="view-grid">
-            全部卡片
-          </button>
-          <button type="button" class="seg-btn" data-view="stats" id="view-stats">
-            複習紀錄
-            <span class="nav-due-dot hidden" id="nav-due-dot">0</span>
-          </button>
-        </div>
+      <div class="slim-right">
+        <button type="button" class="menu-toggle-btn" id="btn-toggle-menu" aria-expanded="false" aria-controls="menu-drawer">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="7" x2="20" y2="7"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="17" x2="20" y2="17"></line>
+          </svg>
+          <span id="menu-toggle-label">選單</span>
+          <span class="nav-due-dot hidden" id="slim-due-dot">0</span>
+        </button>
       </div>
-    </header>
+    </div>
 
-    <!-- Category Filter Bar -->
-    <nav class="category-bar" id="category-bar" aria-label="情境分類篩選">
-      <div class="category-scroll" id="category-chips"></div>
-    </nav>
+    <!-- Collapsible Menu Drawer (Hidden by Default) -->
+    <div class="menu-drawer hidden" id="menu-drawer">
+      <!-- Header -->
+      <header class="topbar">
+        <div class="brand">
+          <div class="hanko" aria-hidden="true">食</div>
+          <div class="brand-text">
+            <h1>出國必備餐廳日文</h1>
+            <p class="subtitle">日中對照記憶練習卡 · 共 <span id="total-count">78</span> 句 · <span id="header-due-summary">今日待複習 0 句</span></p>
+          </div>
+        </div>
+
+        <div class="topbar-controls">
+          <div class="segmented" role="group" aria-label="練習方向">
+            <button type="button" class="seg-btn active" data-direction="zh-ja" id="dir-zh-ja">
+              看中文想日文
+            </button>
+            <button type="button" class="seg-btn" data-direction="ja-zh" id="dir-ja-zh">
+              看日文想中文
+            </button>
+          </div>
+
+          <div class="segmented" role="group" aria-label="檢視模式">
+            <button type="button" class="seg-btn active" data-view="focus" id="view-focus">
+              專注翻卡
+            </button>
+            <button type="button" class="seg-btn" data-view="grid" id="view-grid">
+              全部卡片
+            </button>
+            <button type="button" class="seg-btn" data-view="stats" id="view-stats">
+              複習紀錄
+              <span class="nav-due-dot hidden" id="nav-due-dot">0</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Category Filter Bar -->
+      <nav class="category-bar" id="category-bar" aria-label="情境分類篩選">
+        <div class="category-scroll" id="category-chips"></div>
+      </nav>
+
+      <!-- SRS Queue Filter Bar -->
+      <div class="srs-filter-bar" id="srs-filter-bar" role="group" aria-label="複習篩選條件">
+        <button type="button" class="srs-filter-btn active" data-srs-filter="all">
+          全部 <span class="srs-filter-count" id="filter-count-all">78</span>
+        </button>
+        <button type="button" class="srs-filter-btn" data-srs-filter="due">
+          到期複習 <span class="srs-filter-count accent" id="filter-count-due">0</span>
+        </button>
+        <button type="button" class="srs-filter-btn" data-srs-filter="new">
+          未學新卡 <span class="srs-filter-count" id="filter-count-new">78</span>
+        </button>
+        <button type="button" class="srs-filter-btn" data-srs-filter="learning">
+          學習中 <span class="srs-filter-count" id="filter-count-learning">0</span>
+        </button>
+        <button type="button" class="srs-filter-btn" data-srs-filter="mastered">
+          已熟記 <span class="srs-filter-count sage" id="filter-count-mastered">0</span>
+        </button>
+      </div>
+    </div>
 
     <!-- Main Workspace -->
     <main class="main-content">
       <!-- Focus Mode -->
       <section id="focus-section" class="focus-section" aria-label="單張專注翻卡練習">
-        <!-- SRS Queue Filter Bar -->
-        <div class="srs-filter-bar" role="group" aria-label="複習篩選條件">
-          <button type="button" class="srs-filter-btn active" data-srs-filter="all">
-            全部 <span class="srs-filter-count" id="filter-count-all">78</span>
-          </button>
-          <button type="button" class="srs-filter-btn" data-srs-filter="due">
-            到期複習 <span class="srs-filter-count accent" id="filter-count-due">0</span>
-          </button>
-          <button type="button" class="srs-filter-btn" data-srs-filter="new">
-            未學新卡 <span class="srs-filter-count" id="filter-count-new">78</span>
-          </button>
-          <button type="button" class="srs-filter-btn" data-srs-filter="learning">
-            學習中 <span class="srs-filter-count" id="filter-count-learning">0</span>
-          </button>
-          <button type="button" class="srs-filter-btn" data-srs-filter="mastered">
-            已熟記 <span class="srs-filter-count sage" id="filter-count-mastered">0</span>
-          </button>
-        </div>
-
         <div class="deck-toolbar">
           <div class="progress-meta">
             <span class="deck-counter" id="deck-counter">1 / 78</span>
@@ -319,7 +341,7 @@
 
   <div class="toast" id="audio-toast" role="status" aria-live="polite"></div>
 
-  <script src="data.js?v=6"></script>
-  <script src="app.js?v=6"></script>
+  <script src="data.js?v=7"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>
