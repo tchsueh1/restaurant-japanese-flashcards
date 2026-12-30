@@ -7,6 +7,7 @@
 
   const cardById = new Map(DATA.cards.map((c) => [c.id, c]));
   const SRS_STORAGE_KEY = 'restaurant_jp_srs_v1';
+  const SESSION_STORAGE_KEY = 'restaurant_jp_session_v1';
   const DAY_MS = 24 * 60 * 60 * 1000;
   const RATING_META = {
     again: { label: '再複習', cls: 'again' },
@@ -250,6 +251,39 @@
   }
 
   // =========================================================================
+  // Last Session Position Persistence (Resume Where You Left Off)
+  // =========================================================================
+  function loadSessionState() {
+    try {
+      const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveSessionState() {
+    try {
+      const currentCard = state.deck[state.index];
+      const payload = {
+        direction: state.direction,
+        category: state.category,
+        srsFilter: state.srsFilter,
+        shuffled: state.shuffled,
+        cardId: currentCard ? currentCard.id : null,
+        index: state.index,
+        deckOrder: state.shuffled ? state.deck.map((c) => c.id) : null,
+        updatedAt: Date.now(),
+      };
+      window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota or private mode restrictions
+    }
+  }
+
+  // =========================================================================
   // App State
   // =========================================================================
   const state = {
@@ -286,7 +320,11 @@
   const statsSectionEl = document.getElementById('stats-section');
 
   const deckCounterEl = document.getElementById('deck-counter');
-  const progressFillEl = document.getElementById('progress-fill');
+  const scrubberPreviewEl = document.getElementById('scrubber-preview');
+  const scrubberBarEl = document.getElementById('scrubber-bar');
+  const cardScrubberEl = document.getElementById('card-scrubber');
+  const scrubberMinEl = document.getElementById('scrubber-min');
+  const scrubberMaxEl = document.getElementById('scrubber-max');
   const cardStageEl = document.getElementById('card-stage');
   const focusEmptyEl = document.getElementById('focus-empty');
   const focusEmptyTitleEl = document.getElementById('focus-empty-title');
@@ -896,6 +934,33 @@
     }
   }
 
+  function updateScrubberUI(index, total, card, isScrubbing = false) {
+    if (total === 0) {
+      scrubberBarEl.classList.add('hidden');
+      scrubberPreviewEl.textContent = '';
+      return;
+    }
+
+    scrubberBarEl.classList.remove('hidden');
+    scrubberMinEl.textContent = '1';
+    scrubberMaxEl.textContent = String(total);
+    cardScrubberEl.min = '1';
+    cardScrubberEl.max = String(total);
+    cardScrubberEl.value = String(index + 1);
+    cardScrubberEl.disabled = total <= 1;
+
+    const pct = total <= 1 ? 100 : (index / (total - 1)) * 100;
+    cardScrubberEl.style.background = `linear-gradient(90deg, var(--accent) 0%, #df6d4d ${pct}%, var(--bg-subtle) ${pct}%, var(--bg-subtle) 100%)`;
+
+    if (card) {
+      const snippet = state.direction === 'zh-ja' ? card.zh : card.ja;
+      scrubberPreviewEl.textContent = `#${String(card.id).padStart(2, '0')} · ${card.category} · ${snippet}`;
+    } else {
+      scrubberPreviewEl.textContent = '';
+    }
+    scrubberPreviewEl.classList.toggle('is-scrubbing', isScrubbing);
+  }
+
   function renderFocus() {
     updateGlobalSrsBadges();
     const total = state.deck.length;
@@ -904,10 +969,11 @@
       cardStageEl.classList.add('hidden');
       focusNavBarEl.classList.add('hidden');
       srsRatePanelEl.classList.add('hidden');
+      scrubberBarEl.classList.add('hidden');
+      scrubberPreviewEl.textContent = '';
       focusEmptyEl.classList.remove('hidden');
 
       deckCounterEl.textContent = '0 / 0';
-      progressFillEl.style.width = '100%';
 
       const messages = {
         due: ['目前沒有到期的複習卡片！', '做得很好！您可以先練習「未學新卡」或切換到「全部」自由複習。'],
@@ -918,6 +984,7 @@
       const [title, desc] = messages[state.srsFilter] || ['目前沒有符合條件的卡片', '請切換其他篩選條件。'];
       focusEmptyTitleEl.textContent = title;
       focusEmptyDescEl.textContent = desc;
+      saveSessionState();
       return;
     }
 
@@ -935,14 +1002,14 @@
     focusCardEl.setAttribute('aria-pressed', String(state.isFlipped));
 
     deckCounterEl.textContent = `${state.index + 1} / ${total}`;
-    const pct = ((state.index + 1) / total) * 100;
-    progressFillEl.style.width = `${pct}%`;
+    updateScrubberUI(state.index, total, card, false);
 
     btnPrev.disabled = state.index === 0;
     btnNext.disabled = state.index === total - 1;
     btnFlip.querySelector('span').textContent = state.isFlipped ? '翻回正面' : '翻看答案';
 
     updateRatingPanelVisibility();
+    saveSessionState();
   }
 
   function getGridCards() {
@@ -1449,6 +1516,29 @@
   btnPrev.addEventListener('click', () => goToCard(state.index - 1));
   btnNext.addEventListener('click', () => goToCard(state.index + 1));
 
+  // Quick Jump Slider (拉 bar) interactions
+  cardScrubberEl.addEventListener('input', (e) => {
+    const total = state.deck.length;
+    if (total === 0) return;
+    const newIndex = Math.max(0, Math.min(total - 1, Number(e.target.value) - 1));
+    stopAudio();
+    state.index = newIndex;
+    state.isFlipped = false;
+    renderFocus();
+    updateScrubberUI(state.index, total, state.deck[state.index], true);
+  });
+
+  cardScrubberEl.addEventListener('change', () => {
+    const total = state.deck.length;
+    if (total > 0) {
+      updateScrubberUI(state.index, total, state.deck[state.index], false);
+    }
+    saveSessionState();
+  });
+
+  window.addEventListener('pagehide', saveSessionState);
+  window.addEventListener('beforeunload', saveSessionState);
+
   btnShuffle.addEventListener('click', () => {
     stopAudio();
     state.shuffled = !state.shuffled;
@@ -1644,9 +1734,73 @@
     `;
   }
 
+  // Restore previous session state if available
+  function restoreLastSession() {
+    const saved = loadSessionState();
+    if (!saved) {
+      rebuildDeck(false);
+      return false;
+    }
+
+    if (saved.direction === 'zh-ja' || saved.direction === 'ja-zh') {
+      state.direction = saved.direction;
+      document.querySelectorAll('[data-direction]').forEach((b) => {
+        b.classList.toggle('active', b.dataset.direction === state.direction);
+      });
+    }
+
+    if (saved.category === 'ALL' || DATA.categories.includes(saved.category)) {
+      state.category = saved.category;
+    }
+
+    if (['all', 'due', 'new', 'learning', 'mastered'].includes(saved.srsFilter)) {
+      state.srsFilter = saved.srsFilter;
+    }
+
+    state.shuffled = Boolean(saved.shuffled);
+    btnShuffle.setAttribute('aria-pressed', String(state.shuffled));
+
+    rebuildDeck(false);
+
+    // Restore exact shuffled order if saved
+    if (state.shuffled && Array.isArray(saved.deckOrder) && saved.deckOrder.length > 0 && state.deck.length > 0) {
+      const currentMap = new Map(state.deck.map((c) => [c.id, c]));
+      const ordered = [];
+      for (const id of saved.deckOrder) {
+        if (currentMap.has(id)) {
+          ordered.push(currentMap.get(id));
+          currentMap.delete(id);
+        }
+      }
+      for (const leftover of currentMap.values()) {
+        ordered.push(leftover);
+      }
+      state.deck = ordered;
+    }
+
+    if (state.deck.length > 0) {
+      let restoredIdx = -1;
+      if (saved.cardId != null) {
+        restoredIdx = state.deck.findIndex((c) => c.id === Number(saved.cardId));
+      }
+      if (restoredIdx < 0 && typeof saved.index === 'number') {
+        restoredIdx = Math.max(0, Math.min(state.deck.length - 1, saved.index));
+      }
+      if (restoredIdx >= 0) {
+        state.index = restoredIdx;
+        return restoredIdx > 0;
+      }
+    }
+
+    return false;
+  }
+
   // Init
   totalCountEl.textContent = String(DATA.cards.length);
+  const resumed = restoreLastSession();
   renderCategories();
-  rebuildDeck(false);
   renderAll();
+  if (resumed && state.deck[state.index]) {
+    showToast(`已接續上次進度：第 ${state.index + 1} / ${state.deck.length} 張`);
+  }
 })();
