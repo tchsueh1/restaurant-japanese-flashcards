@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&family=Noto+Sans+TC:wght@400;500;700&family=Shippori+Mincho:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=7" />
+  <link rel="stylesheet" href="styles.css?v=8" />
 </head>
 <body>
   <div class="app-shell">
@@ -107,9 +107,7 @@
         <div class="deck-toolbar">
           <div class="progress-meta">
             <span class="deck-counter" id="deck-counter">1 / 78</span>
-            <div class="progress-track" aria-hidden="true">
-              <div class="progress-fill" id="progress-fill"></div>
-            </div>
+            <span class="scrubber-preview" id="scrubber-preview" aria-live="polite"></span>
           </div>
 
           <div class="deck-actions">
@@ -131,6 +129,22 @@
               <span>重頭開始</span>
             </button>
           </div>
+        </div>
+
+        <!-- Quick Jump Slider Bar -->
+        <div class="scrubber-bar" id="scrubber-bar">
+          <span class="scrubber-bound" id="scrubber-min">1</span>
+          <input
+            type="range"
+            class="card-scrubber"
+            id="card-scrubber"
+            min="1"
+            max="78"
+            value="1"
+            step="1"
+            aria-label="快速切換卡片滑桿"
+          />
+          <span class="scrubber-bound" id="scrubber-max">78</span>
         </div>
 
         <!-- Empty Deck Message (e.g. All Due Reviews Done!) -->
@@ -341,7 +355,7 @@
 
   <div class="toast" id="audio-toast" role="status" aria-live="polite"></div>
 
-  <script src="data.js?v=7"></script>
-  <script src="app.js?v=7"></script>
+  <script src="data.js?v=8"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>
