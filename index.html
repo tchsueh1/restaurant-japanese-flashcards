@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&family=Noto+Sans+TC:wght@400;500;700&family=Shippori+Mincho:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=8" />
+  <link rel="stylesheet" href="styles.css?v=9" />
 </head>
 <body>
   <div class="app-shell">
@@ -23,7 +23,11 @@
     <div class="slim-bar">
       <div class="slim-left">
         <span class="hanko-mini" aria-hidden="true">食</span>
-        <span class="slim-status" id="slim-status">專注翻卡 · 全部情境</span>
+        <div class="slim-mode-switch" role="group" aria-label="練習模式切換">
+          <button type="button" class="slim-mode-btn active" data-study-mode="sentence" id="mode-sentence">句子</button>
+          <button type="button" class="slim-mode-btn" data-study-mode="vocab" id="mode-vocab">單字</button>
+        </div>
+        <span class="slim-status" id="slim-status">全部情境</span>
       </div>
       <div class="slim-right">
         <button type="button" class="menu-toggle-btn" id="btn-toggle-menu" aria-expanded="false" aria-controls="menu-drawer">
@@ -252,6 +256,18 @@
 
       <!-- Spaced Repetition Stats & Review Log -->
       <section id="stats-section" class="stats-section hidden" aria-label="間隔式複習紀錄儀表板">
+        <div class="stats-scope-bar">
+          <div class="segmented" role="group" aria-label="複習紀錄類型切換">
+            <button type="button" class="seg-btn active" data-stats-scope="sentence" id="stats-scope-sentence">
+              句子紀錄 (<span id="stats-sentence-total">78</span>)
+            </button>
+            <button type="button" class="seg-btn" data-stats-scope="vocab" id="stats-scope-vocab">
+              單字紀錄 (<span id="stats-vocab-total">153</span>)
+            </button>
+          </div>
+          <span class="panel-sub" id="stats-scope-hint">句子與單字各自獨立計算間隔複習排程，並同步納入 JSON 備份</span>
+        </div>
+
         <!-- KPI Cards -->
         <div class="kpi-grid">
           <div class="kpi-card kpi-due">
@@ -268,7 +284,7 @@
             <div class="kpi-label">已熟記進度</div>
             <div class="kpi-value-row">
               <span class="kpi-value" id="kpi-mastered-count">0</span>
-              <span class="kpi-unit">/ 78 句</span>
+              <span class="kpi-unit" id="kpi-mastered-total">/ 78 句</span>
             </div>
             <div class="kpi-bar">
               <div class="kpi-bar-fill" id="kpi-mastered-bar"></div>
@@ -355,7 +371,7 @@
 
   <div class="toast" id="audio-toast" role="status" aria-live="polite"></div>
 
-  <script src="data.js?v=8"></script>
-  <script src="app.js?v=8"></script>
+  <script src="data.js?v=9"></script>
+  <script src="app.js?v=9"></script>
 </body>
 </html>
